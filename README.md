@@ -5,7 +5,7 @@ including original `.ARW` files, to any phone browser. It is read-only: it canno
 photos. Aimed at the RX100 V (DSC-RX100M5) and RX1R II (DSC-RX1RM2).
 
 **Status:** works on an RX100 V with an iPhone, including saving to Photos. Not yet tried on an RX1R II.
-The 100% view of uncompressed RAWs (an RX1R II option) is untested. See HANDOFF.md for details.
+The histogram and sharpness checks (1.5) are tested on a PC only. See HANDOFF.md for details.
 
 ## Install
 
@@ -23,6 +23,11 @@ Installing unofficial apps is at your own risk. Back up the card and charge the 
    The zoom lever or lens ring also zooms in, and zooms out through 50%, 25%, the whole photo and the grid.
    While magnified, the arrows move around (hold to keep moving) and the wheel shows the same spot in the
    next photo.
+   In the whole-photo view, Up cycles through two checks made on the RAW data itself:
+   - **Histogram** of red, green and blue, with the percentage of each that is clipped beyond recovery.
+   - **Sharpness**: sharp areas in orange, the sharpest spot framed. The centre button then zooms to that
+     spot. It shows where focus landed, not whether that is where you wanted it, and can miss fine
+     low-contrast detail or, now and then, mark a stray spot.
 2. Press **MENU**. Scan the first QR code with the phone's camera to join the Wi-Fi, then the second to
    open the page. It moves to the second by itself once the phone joins, or press right.
    If the phone says there is no internet, stay connected. If the page won't load, turn off mobile data.

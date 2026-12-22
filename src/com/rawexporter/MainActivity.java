@@ -214,8 +214,10 @@ public class MainActivity extends Activity implements Hotspot.Listener {
 
     private void arrow(KeyEvent event, int dx, int dy) {
         if (picker.isGrid() || (!picker.isMagnified() && dx != 0)) picker.move(dx, dy);
-        else if (!picker.isMagnified()) picker.showGrid();
-        else if (event.getRepeatCount() == 0) picker.startPanning(dx, dy);
+        else if (event.getRepeatCount() > 0) return;
+        else if (picker.isMagnified()) picker.startPanning(dx, dy);
+        else if (dy < 0) picker.nextOverlay();
+        else picker.showGrid();
     }
 
     @Override

@@ -1,7 +1,8 @@
 # RAW Exporter: handoff (2026-12-22)
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
-camera's own Wi-Fi, for editing in Lightroom. Current version: **1.4** (`build/RawExporter.apk`).
+camera's own Wi-Fi, for editing in Lightroom. Current version: **1.5** (`build/RawExporter.apk`);
+the latest GitHub release is 1.4.
 `README.md` covers installing and using it.
 
 ## Status
@@ -14,15 +15,17 @@ Devices: RX100 V, RX1R II, iPhone.
 | On-camera picker, full colour, zoom lever, wheel | Work on the RX100 V |
 | "Camera to Photos" iPhone shortcut | Works |
 | RX1R II | **Never installed.** Zoom decoding tested on a PC with one sample RAW |
-| Uncompressed RAW, 100% view | **Untested** (camera and phone page) |
+| Histogram and sharpness overlay (1.5) | **Not yet run on a camera** |
+| Uncompressed RAW | Decoding tested on a PC with a converted file, not one from a camera; phone page **untested** |
 | Android 2.3 cameras (`LegacyHotspot`) | **Untested**, neither camera should need it |
 | Large batches through the shortcut | **Untested** |
 
 ## Next steps
 
-1. Get results from the RX1R II. If a button does nothing there, the grid's bottom line shows
+1. Get results for 1.5 on the RX100 V, mainly speed and whether the sharp areas look right, then release it.
+2. Get results from the RX1R II. If a button does nothing there, the grid's bottom line shows
    `Unused button: code X / Y` for anything unrecognised; button codes are handled in `MainActivity`.
-2. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
+3. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
    the **Receive** box must be set to **Text** (turn on Share Sheet first to unlock it), and it must be
    **Save to Photo Album**, not **Save File**.
 
@@ -31,7 +34,7 @@ Ideas discussed, not requested: hide already downloaded photos, copy to a PC or 
 ## Code map
 
 - `src/com/rawexporter/core/`: plain Java, runs on a PC. `PhotoServer` (read-only HTTP), `Catalog` (card
-  contents), `PhotoInfo` (ARW/JPG structure), `RawImage` (sensor decoding), `QrCode`.
+  contents), `PhotoInfo` (ARW/JPG structure), `RawImage` (sensor decoding), `RawAnalysis` (histogram, sharpness), `QrCode`.
 - `src/com/rawexporter/`: Android. `MainActivity` (buttons, lifecycle), `PickerView`, `Zoomer`, `ShareView`,
   `Hotspot` with `P2pHotspot` (Android 4.1) and `LegacyHotspot` (2.3).
 - `assets/index.html`: the phone page. It has its own RAW decoder in JavaScript, so decoding changes belong
@@ -75,6 +78,8 @@ Camera screens: `test/screens` has a small imitation of Android's drawing classe
 `Zoom` needs real RAWs in `<card folder>\DCIM\102MSDCF`: `DSC00001.ARW` (RX100M5), `DSC00002.ARW` (RX1RM2),
 and copies of the first as 00003, 00004 and 00005 with the byte at offset 78 set to 6, 8 and 3 (rotation).
 The ones used are the public-domain compressed samples for those models on https://raw.pixls.us.
+`Overlays <card> <output folder> <count>` renders the histogram and sharpness views the same way and times them.
+The sharpness limits were tuned on those two samples only, and checked against copies blurred by 1 to 4 pixels.
 Button handling in `MainActivity` has no automated test.
 
 Based on findings from https://github.com/up209d/open-memories-app-ai (its Wi-Fi activities crash because a

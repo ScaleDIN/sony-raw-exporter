@@ -12,6 +12,7 @@ import android.view.View;
 
 import com.rawexporter.core.Catalog;
 import com.rawexporter.core.PhotoInfo;
+import com.rawexporter.core.RawAnalysis;
 
 import java.io.File;
 import java.io.IOException;
@@ -22,12 +23,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Browses the card on the camera's screen, as a grid, one photo at a time or magnified, and marks photos to send. */
 class PickerView extends View {
     private static final int COLUMNS = 4, ROWS = 3, KEEP = 36;
     /** Values of zoom: photo pixels per screen pixel when magnified. */
     private static final int GRID = -1, FIT = 0;
+    /** Values of overlay, for the whole-photo view. */
+    private static final int PLAIN = 0, HISTOGRAM = 1, SHARPNESS = 2;
     private static final int PAN_FIRST = 120, PAN_REPEAT = 60;
     private static final int ORANGE = 0xFFE8762D;
 
@@ -39,6 +43,13 @@ class PickerView extends View {
         PhotoInfo info;
         boolean jpg;
         int fullWidth, fullHeight;
+    }
+
+    /** Checks done so far on one photo. */
+    private static class Checks {
+        RawAnalysis.Histogram histogram;
+        RawAnalysis.Sharpness sharpness;
+        boolean histogramDone, sharpnessDone; // also when it failed
     }
 
     private final Catalog catalog;
@@ -61,6 +72,17 @@ class PickerView extends View {
             return size() > KEEP;
         }
     };
+
+    private final ExecutorService checkLoader = Executors.newSingleThreadExecutor();
+    private final Map<String, Checks> checks = new LinkedHashMap<String, Checks>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Checks> eldest) {
+            return size() > 12;
+        }
+    };
+    private int overlay = PLAIN;
+    private AtomicBoolean checkCancelled = new AtomicBoolean();
+    private String checking; // path and overlay being worked on
 
     private List<String> photos; // null while the card is being read
     private int current;
@@ -97,6 +119,7 @@ class PickerView extends View {
         dropLarge();
         thumbLoader.shutdownNow();
         largeLoader.shutdownNow();
+        checkLoader.shutdownNow();
         zoomLoader.shutdown(); // lets the open photo be closed
         handler.removeCallbacksAndMessages(null);
     }
@@ -145,6 +168,19 @@ class PickerView extends View {
         setZoom(GRID);
     }
 
+    /** Plain, histogram, sharpness. */
+    void nextOverlay() {
+        if (zoom != FIT) return;
+        overlay = (overlay + 1) % 3;
+        cancelCheck();
+        invalidate();
+    }
+
+    private void cancelCheck() {
+        checkCancelled.set(true);
+        checking = null;
+    }
+
     boolean isGrid() {
         return zoom == GRID;
     }
@@ -159,7 +195,14 @@ class PickerView extends View {
     private void setZoom(int value) {
         if (photos == null || photos.isEmpty()) return;
         stopPanning();
-        if (zoom <= FIT && value > FIT) centreX = centreY = 0.5;
+        if (zoom <= FIT && value > FIT) {
+            centreX = centreY = 0.5;
+            Checks done = overlay == SHARPNESS ? checks.get(photos.get(current)) : null;
+            if (done != null && done.sharpness != null && done.sharpness.bestX >= 0 && zoomer != null) {
+                centreX = (double) done.sharpness.bestX / zoomer.width;
+                centreY = (double) done.sharpness.bestY / zoomer.height;
+            }
+        }
         zoom = value;
         if (zoom == GRID) dropLarge();
         else loadLarge();
@@ -218,6 +261,7 @@ class PickerView extends View {
     }
 
     private void dropLarge() {
+        cancelCheck();
         if (zoomer != null) zoomer.close();
         zoomer = null;
         large = null;
@@ -242,7 +286,7 @@ class PickerView extends View {
         text(canvas, summary, 10 * unit, 27 * unit, 22 * unit, picked.isEmpty() ? Color.WHITE : ORANGE, Paint.Align.LEFT);
         text(canvas, (current + 1) + "/" + photos.size(), width - 10 * unit, 27 * unit, 22 * unit, Color.WHITE, Paint.Align.RIGHT);
         String help = zoom == GRID ? "Fn: select    Centre: view    MENU: send    Delete: exit"
-            : zoom == FIT ? "Fn: select    Centre: 100%    Down: grid    MENU: send"
+            : zoom == FIT ? "Fn: select    Centre: 100%    Up: histogram, sharpness    Down: grid"
             : "Fn: select    Centre: whole photo    Arrows: move    Wheel: next";
         text(canvas, note != null ? note : help,
             width / 2f, height - 11 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
@@ -280,9 +324,148 @@ class PickerView extends View {
             boolean complete = zoomer.draw(canvas, area, (int) (centreX * zoomer.width), (int) (centreY * zoomer.height), zoom, paint);
             drawMap(canvas, area, unit);
             name += "  " + 100 / zoom + "%" + (!zoomer.hasDetail() ? " (preview only)" : complete ? "" : " ...");
-        } else if (picture != null) draw(canvas, picture, area);
+        } else if (picture != null) {
+            draw(canvas, picture, area);
+            if (overlay != PLAIN && large != null && large.bitmap != null) {
+                String status = drawOverlay(canvas, path, area, unit);
+                if (status != null) {
+                    fill(canvas, new RectF(area.centerX() - 150 * unit, area.bottom - 34 * unit, area.centerX() + 150 * unit, area.bottom - 6 * unit), 0xB0000000);
+                    text(canvas, status, area.centerX(), area.bottom - 14 * unit, 19 * unit, Color.WHITE, Paint.Align.CENTER);
+                }
+            }
+        }
         text(canvas, name, area.centerX(), area.top - 11 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
         if (picked.containsKey(path)) tick(canvas, area.right - 58 * unit, area.top + 10 * unit, 48 * unit);
+    }
+
+    /** Returns a message to show, or null. */
+    private String drawOverlay(Canvas canvas, String path, RectF area, float unit) {
+        Checks done = checks.get(path);
+        if (done == null) checks.put(path, done = new Checks());
+        boolean raw = large.info.raw != null;
+        if (overlay == HISTOGRAM) {
+            if (!done.histogramDone) {
+                check(path, done);
+                return "Reading histogram...";
+            }
+            if (done.histogram == null) return "Histogram not available";
+            drawHistogram(canvas, done.histogram, raw, area, unit);
+            return null;
+        }
+        if (!raw) return "Sharpness needs a RAW file";
+        if (!done.sharpnessDone) {
+            check(path, done);
+            return "Checking sharpness...";
+        }
+        if (done.sharpness == null) return "Sharpness not available";
+        drawSharpness(canvas, done.sharpness, area, unit);
+        return done.sharpness.bestX < 0 ? "Nothing clearly sharp found" : null;
+    }
+
+    private void check(final String path, final Checks done) {
+        final int wanted = overlay;
+        String task = wanted + path;
+        if (task.equals(checking)) return;
+        cancelCheck();
+        checking = task;
+        final AtomicBoolean cancelled = checkCancelled = new AtomicBoolean();
+        final Picture picture = large;
+        checkLoader.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (cancelled.get()) return;
+                RawAnalysis.Histogram histogram = null;
+                RawAnalysis.Sharpness sharpness = null;
+                try {
+                    if (wanted == SHARPNESS) sharpness = RawAnalysis.sharpness(picture.file, picture.info.raw, cancelled);
+                    else if (picture.info.raw != null) histogram = RawAnalysis.histogram(picture.file, picture.info.raw);
+                    else histogram = histogram(picture.bitmap);
+                } catch (IOException e) {
+                    // shown as no result
+                } catch (OutOfMemoryError e) {
+                    // likewise
+                }
+                final RawAnalysis.Histogram foundHistogram = histogram;
+                final RawAnalysis.Sharpness foundSharpness = sharpness;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (cancelled.get()) return;
+                        checking = null;
+                        if (wanted == SHARPNESS) {
+                            done.sharpness = foundSharpness;
+                            done.sharpnessDone = true;
+                        } else {
+                            done.histogram = foundHistogram;
+                            done.histogramDone = true;
+                        }
+                        invalidate();
+                    }
+                });
+            }
+        });
+    }
+
+    /** From the picture as shown, for photos without readable sensor data. */
+    private static RawAnalysis.Histogram histogram(Bitmap bitmap) {
+        RawAnalysis.Histogram result = new RawAnalysis.Histogram();
+        int width = bitmap.getWidth(), total = 0;
+        int[] line = new int[width];
+        for (int y = 0; y < bitmap.getHeight(); y += 4) {
+            bitmap.getPixels(line, 0, width, 0, y, width, 1);
+            for (int pixel : line)
+                for (int channel = 0; channel < 3; channel++) result.counts[channel][pixel >> 16 - 8 * channel & 0xFF]++;
+            total += width;
+        }
+        for (int channel = 0; channel < 3; channel++)
+            result.clipped[channel] = 100f * (result.counts[channel][254] + result.counts[channel][255]) / total;
+        return result;
+    }
+
+    private void drawHistogram(Canvas canvas, RawAnalysis.Histogram histogram, boolean raw, RectF area, float unit) {
+        int[] colours = {0xFFFF5050, 0xFF50E050, 0xFF6090FF};
+        float left = area.left + 10 * unit, bottom = area.bottom - 34 * unit, width = 256 * unit, height = 110 * unit;
+        fill(canvas, new RectF(left, bottom - height - 6 * unit, left + width, area.bottom - 6 * unit), 0xB0000000);
+        float highest = 1;
+        for (int[] counts : histogram.counts)
+            for (int i = 2; i < 254; i += 2) highest = Math.max(highest, counts[i] + counts[i + 1]);
+        for (int channel = 0; channel < 3; channel++) {
+            paint.setColor(colours[channel]);
+            paint.setStrokeWidth(1.5f * unit);
+            float before = 0;
+            for (int i = 0; i < 256; i += 2) {
+                float now = Math.min(1, (histogram.counts[channel][i] + histogram.counts[channel][i + 1]) / highest) * height;
+                if (i > 0) canvas.drawLine(left + (i - 2) * unit, bottom - before, left + i * unit, bottom - now, paint);
+                before = now;
+            }
+            String percent = String.format(java.util.Locale.US, histogram.clipped[channel] < 1 ? "%.2f%%" : "%.1f%%", histogram.clipped[channel]);
+            text(canvas, percent, left + (120 + channel * 54) * unit, area.bottom - 13 * unit, 16 * unit, colours[channel], Paint.Align.CENTER);
+        }
+        text(canvas, (raw ? "RAW" : "JPG") + " clip", left + 6 * unit, area.bottom - 13 * unit, 16 * unit, Color.WHITE, Paint.Align.LEFT);
+    }
+
+    /** Dims the photo and marks sharp cells in orange, with a frame around the sharpest spot. */
+    private void drawSharpness(Canvas canvas, RawAnalysis.Sharpness sharpness, RectF area, float unit) {
+        boolean sideways = large.orientation == 6 || large.orientation == 8;
+        float w = large.fullWidth, h = large.fullHeight;
+        float scale = Math.min(area.width() / (sideways ? h : w), area.height() / (sideways ? w : h));
+        canvas.save();
+        canvas.translate(area.centerX(), area.centerY());
+        canvas.rotate(Zoomer.rotation(large.orientation));
+        canvas.translate(-w * scale / 2, -h * scale / 2);
+        fill(canvas, new RectF(0, 0, w * scale, h * scale), 0x90000000);
+        float size = sharpness.cell * scale;
+        for (int i = 0; i < sharpness.values.length; i++) {
+            float value = sharpness.values[i];
+            if (value <= 0) continue;
+            float x = i % sharpness.columns * size, y = i / sharpness.columns * size;
+            fill(canvas, new RectF(x, y, x + size, y + size), (int) (70 + 185 * value) << 24 | ORANGE & 0xFFFFFF);
+        }
+        if (sharpness.bestX >= 0) {
+            float x = sharpness.bestX * scale, y = sharpness.bestY * scale, half = 18 * unit;
+            outline(canvas, new RectF(x - half, y - half, x + half, y + half), Color.WHITE, 2 * unit);
+        }
+        canvas.restore();
     }
 
     /** Small outline of the photo showing which part is on screen. */

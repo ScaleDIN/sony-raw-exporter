@@ -117,7 +117,7 @@ public class RawImage implements Closeable {
     }
 
     /** Linear 14-bit sensor values. */
-    private void readArea(int left, int top, int width, int height, int[] out) throws IOException {
+    void readArea(int left, int top, int width, int height, int[] out) throws IOException {
         // Compressed data comes in groups of 32 pixels: 16 bytes for the even ones, 16 for the odd.
         int first = left & ~31, last = Math.min(raw.stride(), left + width + 31 & ~31);
         int bytes = raw.packed ? last - first : width * 2;
