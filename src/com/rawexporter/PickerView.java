@@ -1,0 +1,435 @@
+package com.rawexporter;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.os.Handler;
+import android.view.View;
+
+import com.rawexporter.core.Catalog;
+import com.rawexporter.core.PhotoInfo;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Browses the card on the camera's screen, as a grid, one photo at a time or magnified, and marks photos to send. */
+class PickerView extends View {
+    private static final int COLUMNS = 4, ROWS = 3, KEEP = 36;
+    /** Values of zoom: photo pixels per screen pixel when magnified. */
+    private static final int GRID = -1, FIT = 0;
+    private static final int PAN_FIRST = 120, PAN_REPEAT = 60;
+    private static final int ORANGE = 0xFFE8762D;
+
+    private static class Picture {
+        Bitmap bitmap; // null if the file has no usable image
+        int orientation = 1;
+        // Only for the large picture:
+        File file;
+        PhotoInfo info;
+        boolean jpg;
+        int fullWidth, fullHeight;
+    }
+
+    private final Catalog catalog;
+    private final Map<String, Long> picked; // path -> size, in picking order
+    private final Handler handler = new Handler();
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final ExecutorService thumbLoader = Executors.newSingleThreadExecutor();
+    private final ExecutorService largeLoader = Executors.newSingleThreadExecutor();
+    private final ExecutorService zoomLoader = Executors.newSingleThreadExecutor();
+    private final Runnable redraw = new Runnable() {
+        @Override
+        public void run() {
+            invalidate();
+        }
+    };
+    private final Set<String> loading = new HashSet<String>();
+    private final Map<String, Picture> thumbs = new LinkedHashMap<String, Picture>(KEEP, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Picture> eldest) {
+            return size() > KEEP;
+        }
+    };
+
+    private List<String> photos; // null while the card is being read
+    private int current;
+    private int zoom = GRID;
+    private double centreX = 0.5, centreY = 0.5; // as a fraction of the stored photo; kept between photos
+    private Zoomer zoomer;
+    private Runnable panning;
+    private String note;
+    private Picture large;
+    private volatile String largePath;
+    private volatile int firstShown, lastShown = Integer.MAX_VALUE;
+
+    PickerView(Context context, Catalog catalog, Map<String, Long> picked) {
+        super(context);
+        this.catalog = catalog;
+        this.picked = picked;
+        thumbLoader.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<String> found = PickerView.this.catalog.shots();
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        photos = found;
+                        invalidate();
+                    }
+                });
+            }
+        });
+    }
+
+    void release() {
+        stopPanning();
+        dropLarge();
+        thumbLoader.shutdownNow();
+        largeLoader.shutdownNow();
+        zoomLoader.shutdown(); // lets the open photo be closed
+        handler.removeCallbacksAndMessages(null);
+    }
+
+    void move(int columns, int rows) {
+        if (photos == null || photos.isEmpty()) return;
+        int target = current + columns + rows * (zoom != GRID ? 1 : COLUMNS);
+        // Down from the second-last row should reach the last photo even if nothing is right below.
+        if (rows != 0 && zoom == GRID && (target < 0 || (target >= photos.size() && current / COLUMNS == (photos.size() - 1) / COLUMNS)))
+            target = current;
+        current = Math.max(0, Math.min(photos.size() - 1, target));
+        if (zoom != GRID) loadLarge();
+        invalidate();
+    }
+
+    void toggle() {
+        if (photos == null || photos.isEmpty()) return;
+        String path = photos.get(current);
+        if (picked.remove(path) == null) {
+            File file = catalog.resolve(path);
+            if (file != null) picked.put(path, file.length());
+        }
+        invalidate();
+    }
+
+    boolean isMagnified() {
+        return zoom > FIT;
+    }
+
+    /** Grid, whole photo, then straight to 100%; from 25% or 50%, one step closer. */
+    void zoomIn() {
+        setZoom(zoom == GRID ? FIT : zoom == FIT ? 1 : Math.max(1, zoom / 2));
+    }
+
+    /** 100%, 50%, 25%, whole photo, grid. */
+    void zoomOut() {
+        setZoom(zoom == 1 ? 2 : zoom == 2 ? 4 : zoom == 4 ? FIT : GRID);
+    }
+
+    /** Centre button: grid to whole photo, then back and forth between that and 100%. */
+    void open() {
+        setZoom(zoom == FIT ? 1 : FIT);
+    }
+
+    void showGrid() {
+        setZoom(GRID);
+    }
+
+    boolean isGrid() {
+        return zoom == GRID;
+    }
+
+    /** Shown instead of the help line until the next button press; null to clear. */
+    void showNote(String note) {
+        if (note == null && this.note == null) return;
+        this.note = note;
+        invalidate();
+    }
+
+    private void setZoom(int value) {
+        if (photos == null || photos.isEmpty()) return;
+        stopPanning();
+        if (zoom <= FIT && value > FIT) centreX = centreY = 0.5;
+        zoom = value;
+        if (zoom == GRID) dropLarge();
+        else loadLarge();
+        invalidate();
+    }
+
+    /** Moves the magnified view, and keeps moving until stopPanning. */
+    void startPanning(final int dx, final int dy) {
+        stopPanning();
+        pan(dx * PAN_FIRST, dy * PAN_FIRST);
+        panning = new Runnable() {
+            @Override
+            public void run() {
+                if (panning != this || !pan(dx * PAN_REPEAT, dy * PAN_REPEAT)) return;
+                handler.postDelayed(this, 80);
+            }
+        };
+        handler.postDelayed(panning, 350);
+    }
+
+    void stopPanning() {
+        if (panning != null) handler.removeCallbacks(panning);
+        panning = null;
+    }
+
+    /** Distances are in screen pixels. Returns false at the edge. */
+    private boolean pan(int dx, int dy) {
+        if (zoomer == null || zoom <= FIT) return false;
+        // Turn the direction on screen into one on the stored, unrotated photo.
+        int turn = large.orientation;
+        int x = turn == 6 ? dy : turn == 8 ? -dy : turn == 3 ? -dx : dx;
+        int y = turn == 6 ? -dx : turn == 8 ? dx : turn == 3 ? -dy : dy;
+        double beforeX = centreX, beforeY = centreY;
+        centreX += (double) x * zoom / zoomer.width;
+        centreY += (double) y * zoom / zoomer.height;
+        clampCentre();
+        invalidate();
+        return centreX != beforeX || centreY != beforeY;
+    }
+
+    /** Keeps the view inside the photo. */
+    private void clampCentre() {
+        boolean sideways = large.orientation == 6 || large.orientation == 8;
+        float w = area().width(), h = area().height();
+        centreX = clamp(centreX, (sideways ? h : w) / 2 * zoom / zoomer.width);
+        centreY = clamp(centreY, (sideways ? w : h) / 2 * zoom / zoomer.height);
+    }
+
+    private static double clamp(double value, double margin) {
+        return margin >= 0.5 ? 0.5 : Math.max(margin, Math.min(1 - margin, value));
+    }
+
+    private RectF area() {
+        float unit = getHeight() / 480f; // sizes are for a 640x480 screen
+        return new RectF(0, 38 * unit, getWidth(), getHeight() - 34 * unit);
+    }
+
+    private void dropLarge() {
+        if (zoomer != null) zoomer.close();
+        zoomer = null;
+        large = null;
+        largePath = null;
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        int width = getWidth(), height = getHeight();
+        float unit = height / 480f;
+        canvas.drawColor(Color.BLACK);
+        if (photos == null || photos.isEmpty()) {
+            text(canvas, photos == null ? "Reading card..." : "No photos on the card", width / 2f, height / 2f, 26 * unit, Color.WHITE, Paint.Align.CENTER);
+            return;
+        }
+        if (zoom == GRID) drawGrid(canvas, area(), unit);
+        else drawSingle(canvas, area(), unit);
+
+        long total = 0;
+        for (long size : picked.values()) total += size;
+        String summary = picked.isEmpty() ? "Pick photos to send" : picked.size() + " selected, " + (total + 500000) / 1000000 + " MB";
+        text(canvas, summary, 10 * unit, 27 * unit, 22 * unit, picked.isEmpty() ? Color.WHITE : ORANGE, Paint.Align.LEFT);
+        text(canvas, (current + 1) + "/" + photos.size(), width - 10 * unit, 27 * unit, 22 * unit, Color.WHITE, Paint.Align.RIGHT);
+        String help = zoom == GRID ? "Fn: select    Centre: view    MENU: send    Delete: exit"
+            : zoom == FIT ? "Fn: select    Centre: 100%    Down: grid    MENU: send"
+            : "Fn: select    Centre: whole photo    Arrows: move    Wheel: next";
+        text(canvas, note != null ? note : help,
+            width / 2f, height - 11 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
+    }
+
+    private void drawGrid(Canvas canvas, RectF area, float unit) {
+        int row = current / COLUMNS;
+        int firstRow = firstShown / COLUMNS;
+        if (row < firstRow) firstRow = row;
+        if (row >= firstRow + ROWS) firstRow = row - ROWS + 1;
+        firstShown = firstRow * COLUMNS;
+        lastShown = Math.min(photos.size(), firstShown + COLUMNS * ROWS) - 1;
+        float cellWidth = area.width() / COLUMNS, cellHeight = area.height() / ROWS, gap = 5 * unit;
+        for (int i = firstShown; i <= lastShown; i++) {
+            float left = area.left + i % COLUMNS * cellWidth, top = area.top + (i / COLUMNS - firstRow) * cellHeight;
+            RectF cell = new RectF(left + gap, top + gap, left + cellWidth - gap, top + cellHeight - gap);
+            String path = photos.get(i);
+            fill(canvas, cell, 0xFF222222);
+            Picture picture = thumbs.get(path);
+            if (picture == null) loadThumb(i, path);
+            else draw(canvas, picture, new RectF(cell.left, cell.top, cell.right, cell.bottom - 20 * unit));
+            text(canvas, path.substring(path.indexOf('/') + 1), cell.centerX(), cell.bottom - 5 * unit, 15 * unit, Color.WHITE, Paint.Align.CENTER);
+            if (picked.containsKey(path)) tick(canvas, cell.right - 28 * unit, cell.top + 4 * unit, 24 * unit);
+            if (i == current) outline(canvas, cell, Color.WHITE, 4 * unit);
+        }
+    }
+
+    private void drawSingle(Canvas canvas, RectF area, float unit) {
+        String path = photos.get(current);
+        // The thumbnail fills in until the larger image is ready.
+        Picture picture = large != null ? large : thumbs.get(path);
+        String name = path.substring(path.indexOf('/') + 1);
+        if (zoom > FIT && zoomer != null) {
+            clampCentre();
+            boolean complete = zoomer.draw(canvas, area, (int) (centreX * zoomer.width), (int) (centreY * zoomer.height), zoom, paint);
+            drawMap(canvas, area, unit);
+            name += "  " + 100 / zoom + "%" + (!zoomer.hasDetail() ? " (preview only)" : complete ? "" : " ...");
+        } else if (picture != null) draw(canvas, picture, area);
+        text(canvas, name, area.centerX(), area.top - 11 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
+        if (picked.containsKey(path)) tick(canvas, area.right - 58 * unit, area.top + 10 * unit, 48 * unit);
+    }
+
+    /** Small outline of the photo showing which part is on screen. */
+    private void drawMap(Canvas canvas, RectF area, float unit) {
+        boolean sideways = large.orientation == 6 || large.orientation == 8;
+        float w = 90 * unit, h = w * zoomer.height / zoomer.width;
+        float right = area.right - 10 * unit, bottom = area.bottom - 10 * unit;
+        canvas.save();
+        canvas.translate(right - (sideways ? h : w) / 2, bottom - (sideways ? w : h) / 2);
+        canvas.rotate(Zoomer.rotation(large.orientation));
+        fill(canvas, new RectF(-w / 2, -h / 2, w / 2, h / 2), 0x80000000);
+        outline(canvas, new RectF(-w / 2, -h / 2, w / 2, h / 2), Color.WHITE, unit);
+        float x = (float) (centreX - 0.5) * w, y = (float) (centreY - 0.5) * h, shrink = w * zoom / zoomer.width / 2;
+        float halfW = Math.min(w / 2, (sideways ? area.height() : area.width()) * shrink);
+        float halfH = Math.min(h / 2, (sideways ? area.width() : area.height()) * shrink);
+        outline(canvas, new RectF(x - halfW, y - halfH, x + halfW, y + halfH), ORANGE, 2 * unit);
+        canvas.restore();
+    }
+
+    private void draw(Canvas canvas, Picture picture, RectF area) {
+        if (picture.bitmap == null) return;
+        boolean sideways = picture.orientation == 6 || picture.orientation == 8;
+        float w = picture.bitmap.getWidth(), h = picture.bitmap.getHeight();
+        float scale = Math.min(area.width() / (sideways ? h : w), area.height() / (sideways ? w : h));
+        canvas.save();
+        canvas.translate(area.centerX(), area.centerY());
+        canvas.rotate(Zoomer.rotation(picture.orientation));
+        canvas.drawBitmap(picture.bitmap, null, new RectF(-w * scale / 2, -h * scale / 2, w * scale / 2, h * scale / 2), paint);
+        canvas.restore();
+    }
+
+    private void text(Canvas canvas, String text, float x, float y, float size, int color, Paint.Align align) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        paint.setTextSize(size);
+        paint.setTextAlign(align);
+        canvas.drawText(text, x, y, paint);
+    }
+
+    private void fill(Canvas canvas, RectF area, int color) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        canvas.drawRect(area, paint);
+    }
+
+    private void outline(Canvas canvas, RectF area, int color, float thickness) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(thickness);
+        paint.setColor(color);
+        canvas.drawRect(area, paint);
+    }
+
+    private void tick(Canvas canvas, float x, float y, float size) {
+        fill(canvas, new RectF(x, y, x + size, y + size), ORANGE);
+        paint.setColor(Color.BLACK);
+        paint.setStrokeWidth(size / 7);
+        canvas.drawLine(x + size * 0.2f, y + size * 0.5f, x + size * 0.43f, y + size * 0.75f, paint);
+        canvas.drawLine(x + size * 0.4f, y + size * 0.75f, x + size * 0.8f, y + size * 0.25f, paint);
+    }
+
+    private void loadThumb(final int index, final String path) {
+        if (!loading.add(path)) return;
+        thumbLoader.execute(new Runnable() {
+            @Override
+            public void run() {
+                // Skip photos that were scrolled past while waiting.
+                boolean shown = index >= firstShown && index <= lastShown;
+                final Picture picture = shown ? read(path, false) : null;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        loading.remove(path);
+                        if (picture != null) thumbs.put(path, picture);
+                        invalidate();
+                    }
+                });
+            }
+        });
+    }
+
+    private void loadLarge() {
+        final String path = photos.get(current);
+        if (path.equals(largePath)) return;
+        dropLarge();
+        largePath = path;
+        largeLoader.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (!path.equals(largePath)) return;
+                final Picture picture = read(path, true);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!path.equals(largePath)) return;
+                        large = picture;
+                        if (picture.bitmap != null)
+                            zoomer = new Zoomer(picture.file, picture.info, picture.bitmap, picture.jpg,
+                                picture.fullWidth, picture.fullHeight, zoomLoader, handler, redraw);
+                        invalidate();
+                    }
+                });
+            }
+        });
+    }
+
+    private Picture read(String path, boolean big) {
+        Picture picture = new Picture();
+        try {
+            File file = catalog.resolve(path);
+            if (file == null) return picture;
+            PhotoInfo info = PhotoInfo.read(file);
+            picture.orientation = info.orientation;
+            picture.file = file;
+            picture.info = info;
+            picture.jpg = path.toUpperCase(java.util.Locale.US).endsWith(".JPG");
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            if (big && picture.jpg) {
+                options.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(file.getPath(), options);
+                options.inJustDecodeBounds = false;
+                picture.fullWidth = options.outWidth;
+                picture.fullHeight = options.outHeight;
+                options.inSampleSize = sample(options.outWidth);
+                picture.bitmap = BitmapFactory.decodeFile(file.getPath(), options);
+            } else {
+                PhotoInfo.Jpeg jpeg = big ? info.preview : info.thumbnail;
+                if (jpeg == null) return picture;
+                // Full size, not reduced to the screen: the magnified view uses it too.
+                byte[] data = jpeg.read(file);
+                picture.bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, options);
+                if (picture.bitmap == null) return picture;
+                picture.fullWidth = info.raw != null ? info.raw.width : picture.bitmap.getWidth();
+                picture.fullHeight = info.raw != null ? info.raw.height : picture.bitmap.getHeight();
+            }
+        } catch (IOException e) {
+            // shown as an empty cell with its name
+        } catch (OutOfMemoryError e) {
+            // likewise
+        }
+        return picture;
+    }
+
+    /** Largest power of two that keeps the image at least as wide as the screen. */
+    private static int sample(int width) {
+        int sample = 1;
+        while (width / (sample * 2) >= 640) sample *= 2;
+        return sample;
+    }
+}

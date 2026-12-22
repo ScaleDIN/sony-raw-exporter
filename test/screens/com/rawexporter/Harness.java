@@ -1,0 +1,12 @@
+package com.rawexporter; import com.rawexporter.core.*; import android.graphics.Canvas; import android.view.View; import android.os.Handler; import java.awt.image.BufferedImage; import java.io.*; import java.util.*; import java.util.concurrent.TimeUnit; import javax.imageio.ImageIO;
+public class Harness {
+ static String out; static void shot(View v,String n)throws Exception{ BufferedImage b=null; for(int idle=0;idle<4;){ b=new BufferedImage(640,480,1); v.render(new Canvas(b.createGraphics())); Runnable r=Handler.q.poll(150,TimeUnit.MILLISECONDS); if(r==null)idle++; else{idle=0; while(r!=null){r.run();r=Handler.q.poll();}} } ImageIO.write(b,"png",new File(out,n+".png")); }
+ public static void main(String[] a)throws Exception{ out=a[1]; Map<String,Long> picked=new LinkedHashMap<>(); Catalog c=new Catalog(new File(a[0],"DCIM"));
+  PickerView p=new PickerView(null,c,picked); shot(p,"1grid"); p.toggle(); p.move(1,0); p.toggle(); p.move(0,1); shot(p,"2picked"); p.move(0,-1); p.move(-1,0); p.move(-1,0); p.move(0,-1);
+  p.move(1,0);p.move(1,0); p.zoomIn(); shot(p,"3single"); p.toggle(); p.move(1,0); p.toggle(); shot(p,"4next"); System.out.println("picked "+picked); p.toggle(); p.zoomOut();
+  for(int i=0;i<40;i++)p.move(0,1); shot(p,"5end"); p.move(1,0); p.move(0,1); shot(p,"5end2"); for(int i=0;i<40;i++)p.move(0,-1); shot(p,"6top"); System.out.println("picked "+picked.keySet()); p.release();
+  PickerView e=new PickerView(null,new Catalog(new File("nowhere")),picked); shot(e,"7empty"); e.move(1,0); e.toggle(); e.open(); e.release();
+  ShareView s=new ShareView(null); s.showMessage("Wi-Fi could not be turned on.\nIs Airplane Mode on?"); shot(s,"8message"); s.showNetwork("DIRECT-Ab12:DSC-RX100M5","aB3dEf9h","http://192.168.122.1:8080"); shot(s,"9wifi"); s.showStep(1); shot(s,"9zpage");
+  StringBuilder sb=new StringBuilder(); Random r=new Random(5); for(int n=1;n<=213;n+=(n<120?1:9)){ StringBuilder t=new StringBuilder(); while(t.length()<n)t.append((char)(33+r.nextInt(94))); dump(sb,t.toString()); } dump(sb,QrCode.wifi("a;b:c,\\\"d","p;w")); try(Writer w=new OutputStreamWriter(new FileOutputStream(out+"/qr.txt"),"UTF-8")){w.write(sb.toString());}
+  try{QrCode.encode("x".repeat(214));System.out.println("FAIL too long accepted");}catch(IllegalArgumentException x){System.out.println("too long refused");} System.exit(0); }
+ static void dump(StringBuilder b,String t){ b.append(t).append('\n'); for(boolean[] row:QrCode.encode(t)){for(boolean d:row)b.append(d?'1':'0');b.append(' ');} b.append('\n'); } }

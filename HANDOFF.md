@@ -1,0 +1,81 @@
+# RAW Exporter: handoff (2026-12-22)
+
+Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
+camera's own Wi-Fi, for editing in Lightroom. Current version: **1.4** (`build/RawExporter.apk`).
+`README.md` covers installing and using it.
+
+## Status
+
+Devices: RX100 V, RX1R II, iPhone.
+
+| What | State |
+|---|---|
+| Hotspot and downloads | Work on the RX100 V |
+| On-camera picker, full colour, zoom lever, wheel | Work on the RX100 V |
+| "Camera to Photos" iPhone shortcut | Works |
+| RX1R II | **Never installed.** Zoom decoding tested on a PC with one sample RAW |
+| Uncompressed RAW, 100% view | **Untested** (camera and phone page) |
+| Android 2.3 cameras (`LegacyHotspot`) | **Untested**, neither camera should need it |
+| Large batches through the shortcut | **Untested** |
+
+## Next steps
+
+1. Get results from the RX1R II. If a button does nothing there, the grid's bottom line shows
+   `Unused button: code X / Y` for anything unrecognised; button codes are handled in `MainActivity`.
+2. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
+   the **Receive** box must be set to **Text** (turn on Share Sheet first to unlock it), and it must be
+   **Save to Photo Album**, not **Save File**.
+
+Ideas discussed, not requested: hide already downloaded photos, copy to a PC or NAS over home Wi-Fi.
+
+## Code map
+
+- `src/com/rawexporter/core/`: plain Java, runs on a PC. `PhotoServer` (read-only HTTP), `Catalog` (card
+  contents), `PhotoInfo` (ARW/JPG structure), `RawImage` (sensor decoding), `QrCode`.
+- `src/com/rawexporter/`: Android. `MainActivity` (buttons, lifecycle), `PickerView`, `Zoomer`, `ShareView`,
+  `Hotspot` with `P2pHotspot` (Android 4.1) and `LegacyHotspot` (2.3).
+- `assets/index.html`: the phone page. It has its own RAW decoder in JavaScript, so decoding changes belong
+  in both places.
+- `stubs/`: compile-time stand-ins for Sony classes, not packaged.
+
+## Things that are easy to break
+
+- **Keep `signing.jks`** (password `android`). Updates signed with another key won't install over this one.
+  It is deliberately not in the repository, so it needs its own backup.
+- Raise `versionCode` in `AndroidManifest.xml` for each release.
+- The camera's screen defaults to 16 levels per colour; `setFullColour` switches it and must switch back.
+- Only APIs from Android 2.3 may be used, except in code that runs only on 4.1.
+- `-parameters` in `build.ps1` is needed: the old D8 crashes on newer JDKs' class files without it.
+- The shortcut's name and the `/photo/` address are shared between the page and the user's iPhone.
+
+## Build
+
+The tools were in a temporary folder and may be gone. From `https://dl.google.com/android/repository/`
+(Android SDK licence applies):
+
+| File | SHA-1 |
+|---|---|
+| `efbaa277338195608aa4e3dbd43927e97f60218c.build-tools_r30.0.2-windows.zip` | `b42b77e02b82f242432cd7ffff5cbb92f6888ca7` |
+| `android-16_r05.zip` | `12a5ce6235a76bc30f62c26bda1b680e336abd07` |
+
+    .\build.ps1 -BuildTools <unzipped>\android-11 -Platform <unzipped>\android-4.1.2
+
+## Test
+
+Server tests: see README (42 checks). The `java.net.unixdomain` option there works around a fault on this PC.
+
+To see the phone page, add `--serve <folder> [DIR/FILE ...]` to that command, then open
+`http://localhost:8080`. It fills the folder with a made-up card; the extra names are "picked on the camera".
+
+Camera screens: `test/screens` has a small imitation of Android's drawing classes that renders them to PNG:
+
+    javac -d build\screens -sourcepath "test\screens;src" test\screens\com\rawexporter\Harness.java test\screens\com\rawexporter\Zoom.java
+    java -cp build\screens com.rawexporter.Zoom <card folder> <existing output folder>
+
+`Zoom` needs real RAWs in `<card folder>\DCIM\102MSDCF`: `DSC00001.ARW` (RX100M5), `DSC00002.ARW` (RX1RM2),
+and copies of the first as 00003, 00004 and 00005 with the byte at offset 78 set to 6, 8 and 3 (rotation).
+The ones used are the public-domain compressed samples for those models on https://raw.pixls.us.
+Button handling in `MainActivity` has no automated test.
+
+Based on findings from https://github.com/up209d/open-memories-app-ai (its Wi-Fi activities crash because a
+local variable hides the `wifiManager` field) and its decompiled copy of Sony's Smart Remote Control.

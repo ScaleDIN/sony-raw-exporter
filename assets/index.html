@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Camera photos</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#111;color:#eee;font:16px system-ui,sans-serif;padding-bottom:calc(140px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:1;display:flex;gap:8px;padding:10px;background:#111}
+select,button,.button{min-height:44px;padding:0 14px;border:1px solid #555;border-radius:8px;background:#222;color:#eee;font:inherit}
+select{flex:1;min-width:0}
+.button{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.primary{background:#e8762d;border-color:#e8762d;color:#111;font-weight:600}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;padding:0 10px}
+.card{border:2px solid #333;border-radius:8px;overflow:hidden;background:#1b1b1b}
+.card.on{border-color:#e8762d}
+.shot{display:block;width:100%;min-height:0;padding:0;border:0;border-radius:0;background:#000}
+.shot img{display:block;width:100%;aspect-ratio:3/2;object-fit:contain}
+.card label{display:flex;gap:8px;align-items:center;min-height:52px;padding:6px 8px}
+.card input{width:22px;height:22px;flex:none;accent-color:#e8762d}
+.name{font-size:14px;overflow-wrap:anywhere}
+.meta{display:block;color:#aaa;font-size:12px}
+#message{padding:24px 16px;text-align:center;color:#bbb}
+#more{display:block;margin:16px auto}
+footer{position:fixed;inset:auto 0 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:#222;border-top:1px solid #444}
+#summary{flex:1 0 100%;font-size:14px}
+footer button,footer .button{flex:1}
+dialog{width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#000;color:#eee}
+dialog[open]{display:flex;flex-direction:column}
+#large{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#pan{flex:1;min-height:0;overflow:auto;touch-action:pan-x pan-y;overscroll-behavior:contain}
+#plane{position:relative;overflow:hidden;margin:auto}
+#sensor{position:absolute;top:0;left:0;transform-origin:0 0}
+#sensor img{position:absolute;inset:0;width:100%;height:100%;image-orientation:none}
+#sensor img.upright{image-orientation:from-image}
+#sensor canvas{position:absolute;left:0}
+#hint{padding:8px 12px 0;text-align:center;font-size:13px;color:#bbb}
+.bar{display:flex;gap:8px;padding:8px 12px calc(12px + env(safe-area-inset-bottom))}
+.bar>*{flex:1;padding:0 6px}
+#help{padding:20px;overflow:auto;background:#111;line-height:1.5}
+#help[open]{display:block}
+#help li{margin:10px 0}
+</style>
+</head>
+<body>
+<header>
+  <select id="folder" aria-label="Folder"></select>
+  <select id="type" aria-label="File type">
+    <option value="ARW">RAW</option>
+    <option value="JPG">JPEG</option>
+    <option value="">All</option>
+  </select>
+</header>
+<div id="message" role="status">Loading…</div>
+<main id="grid"></main>
+<button id="more" hidden>Show more</button>
+<footer hidden>
+  <span id="summary"></span>
+  <button id="clear">Clear</button>
+  <a id="download" class="button">Download</a>
+  <a id="photos" class="button primary" hidden>Photos</a>
+  <button id="how" hidden>Setup</button>
+</footer>
+<dialog id="viewer">
+  <img id="large" alt="">
+  <div id="pan" hidden><div id="plane"><div id="sensor"></div></div></div>
+  <div id="hint" role="status"></div>
+  <div class="bar"><button id="close">Close</button><button id="pick"></button><a id="single" class="button">Download</a></div>
+</dialog>
+<dialog id="help">
+  <h2>Save to Photos: one-time setup</h2>
+  <p>Web pages can't add RAW files to Photos, but Apple's Shortcuts app can. Make this shortcut once:</p>
+  <ol>
+    <li>Open <b>Shortcuts</b>, tap <b>+</b>, and name the shortcut exactly <b>Camera to Photos</b>.</li>
+    <li>Add <b>Split Text</b>. Set its text to <b>Shortcut Input</b> and split by <b>New Lines</b>.</li>
+    <li>Add <b>Repeat with Each</b>, using the <b>Split Text</b> result.</li>
+    <li>Inside the repeat, add <b>Get Contents of URL</b>, with <b>Repeat Item</b> as the URL.</li>
+    <li>Still inside the repeat, add <b>Save to Photo Album</b>, using <b>Contents of URL</b>.</li>
+  </ol>
+  <p>Then come back, select photos and tap <b>Photos</b>. Allow the network and Photos requests the first time.</p>
+  <button id="helped">Done</button>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const PAGE = 60, MAX_ZIP = 4e9;
+const footer = document.querySelector('footer');
+const selected = new Map(); // "DIR/FILE" -> size
+const PICKED = 'picked';           // folder choice for the photos picked on the camera
+const cards = new Map();          // path -> card on the page
+let files = [], shown = 0, request = 0, pickedPaths = '';
+
+const mb = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : (n / 1e6).toFixed(1) + ' MB';
+
+async function get(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+function message(text) {
+  $('message').textContent = text;
+  $('message').hidden = !text;
+}
+
+// Photos picked on the camera are shown whatever the file type filter says.
+const visible = () => files.filter(f => $('folder').value === PICKED || f.name.toUpperCase().endsWith($('type').value));
+
+function select(file, on) {
+  if (on) selected.set(file.path, file.size); else selected.delete(file.path);
+  const card = cards.get(file.path);
+  if (card) {
+    card.classList.toggle('on', on);
+    card.querySelector('input').checked = on;
+  }
+  update();
+}
+
+function card(file) {
+  const path = file.path;
+  const element = document.createElement('div');
+  element.className = 'card';
+  const shot = document.createElement('button');
+  shot.className = 'shot';
+  shot.setAttribute('aria-label', 'View ' + file.name);
+  const image = document.createElement('img');
+  image.loading = 'lazy';
+  image.alt = '';
+  image.src = '/thumb/' + path;
+  shot.append(image);
+  const label = document.createElement('label');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = selected.has(path);
+  element.classList.toggle('on', box.checked);
+  box.onchange = () => select(file, box.checked);
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = file.name;
+  const meta = document.createElement('span');
+  meta.className = 'meta';
+  meta.textContent = mb(file.size) + ' · ' + file.time;
+  name.append(meta);
+  shot.onclick = () => openViewer(file);
+  label.append(box, name);
+  element.append(shot, label);
+  cards.set(path, element);
+  return element;
+}
+
+function showMore() {
+  const list = visible();
+  $('grid').append(...list.slice(shown, shown + PAGE).map(card));
+  shown = Math.min(shown + PAGE, list.length);
+  $('more').hidden = shown >= list.length;
+  message(list.length ? '' : 'No matching photos in this folder.');
+}
+
+function redraw() {
+  cards.clear();
+  $('grid').replaceChildren();
+  shown = 0;
+  showMore();
+}
+
+function update() {
+  const paths = [...selected.keys()];
+  const total = [...selected.values()].reduce((a, b) => a + b, 0);
+  const tooBig = paths.length > 1 && total > MAX_ZIP;
+  footer.hidden = !paths.length;
+  $('summary').textContent = tooBig
+    ? mb(total) + ' is too much for one zip. Select less than 4 GB.'
+    : paths.length + ' selected, ' + mb(total) + (paths.length > 1 ? ' (zip)' : '');
+  $('download').hidden = tooBig;
+  $('download').href = paths.length === 1
+    ? '/file/' + paths[0]
+    : '/zip?' + paths.map(p => 'f=' + p).join('&');
+  $('photos').href = 'shortcuts://run-shortcut?name=Camera%20to%20Photos&input=text&text='
+    + encodeURIComponent(paths.map(p => location.origin + '/photo/' + p).join('\n'));
+}
+
+// ---- Viewer: fit to screen, or 100% (one photo pixel per screen pixel) ----
+
+const STRIP = 256;               // sensor rows fetched and decoded at a time
+const KEEP_PIXELS = 24e6;        // decoded pixels to keep in memory
+let view = null;                 // the open photo
+let zoom = null;                 // the 100% view, when active
+
+function openViewer(file) {
+  zoomOut();
+  const path = file.path, list = visible();
+  view = {path, name: file.name, list, index: list.indexOf(file)};
+  $('large').src = '/preview/' + path;
+  $('large').alt = file.name;
+  $('single').href = '/file/' + path;
+  const label = () => { $('pick').textContent = selected.has(path) ? 'Selected ✓' : 'Select'; };
+  $('pick').onclick = () => { select(file, !selected.has(path)); label(); };
+  label();
+  hint();
+  if (!$('viewer').open) $('viewer').showModal();
+}
+
+/** Moves to the next (1) or previous (-1) photo. */
+function step(by) {
+  const file = !zoom && view.list[view.index + by];
+  if (file) openViewer(file);
+}
+
+// Fetch the next photo's preview early, so swiping feels instant.
+$('large').onload = () => {
+  const next = view.list[view.index + 1];
+  if (next) new Image().src = '/preview/' + next.path;
+};
+
+function hint(text) {
+  $('hint').textContent = `${view.index + 1}/${view.list.length} · ` + (text || view.name + (zoom ? ' · 100%' : ' · double-tap for 100%'));
+}
+
+/** Double-tap, or double-click with a mouse. */
+function onDoubleTap(element, action) {
+  let last = null;
+  element.addEventListener('click', e => {
+    if (last && e.timeStamp - last.timeStamp < 400 && Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) < 40) {
+      last = null;
+      action(e);
+    } else last = e;
+  });
+}
+
+async function zoomIn(e) {
+  const image = $('large');
+  if (!image.naturalWidth) return;
+  // Where in the picture was the tap? The image is centred inside its box.
+  const box = image.getBoundingClientRect();
+  const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+  const clamp = v => Math.max(0, Math.min(1, v));
+  const u = clamp((e.clientX - box.left - box.width / 2) / (image.naturalWidth * scale) + .5);
+  const v = clamp((e.clientY - box.top - box.height / 2) / (image.naturalHeight * scale) + .5);
+
+  const mine = zoom = {strips: new Map(), stop: new AbortController()};
+  hint('Loading…');
+  let raw = null;
+  if (/\.arw$/i.test(view.name)) {
+    try {
+      const response = await fetch('/raw/' + view.path, {signal: mine.stop.signal});
+      if (response.ok) raw = await response.json();
+    } catch (error) { /* fall back to the preview */ }
+    if (zoom !== mine) return;
+  }
+  mine.raw = raw;
+  const ratio = mine.ratio = window.devicePixelRatio || 1;
+  const width = (raw ? raw.width : image.naturalWidth) / ratio;
+  const height = (raw ? raw.height : image.naturalHeight) / ratio;
+  // The sensor data is always landscape; turn the whole layer to match how the camera was held.
+  const turn = raw ? raw.orientation : 1;
+  const sideways = turn === 6 || turn === 8;
+  const sensor = $('sensor').style;
+  sensor.width = width + 'px';
+  sensor.height = height + 'px';
+  sensor.transform = turn === 3 ? `translate(${width}px,${height}px) rotate(180deg)`
+    : turn === 6 ? `translate(${height}px,0) rotate(90deg)`
+    : turn === 8 ? `translate(0,${width}px) rotate(-90deg)` : '';
+  $('plane').style.width = (sideways ? height : width) + 'px';
+  $('plane').style.height = (sideways ? width : height) + 'px';
+  const under = document.createElement('img'); // stands in until the real pixels arrive
+  under.alt = '';
+  under.className = raw ? '' : 'upright';
+  under.src = image.src;
+  $('sensor').replaceChildren(under);
+
+  image.hidden = true;
+  const pan = $('pan');
+  pan.hidden = false;
+  pan.scrollLeft = u * $('plane').offsetWidth - pan.clientWidth / 2;
+  pan.scrollTop = v * $('plane').offsetHeight - pan.clientHeight / 2;
+  if (!raw) return hint(/\.arw$/i.test(view.name) ? 'Preview only: this RAW type has no 100% view' : '');
+  try {
+    hint('Loading full detail…');
+    mine.curve = toneCurve(raw);
+    mine.colours = await matchColours(mine, image);
+    await loadStrips(mine);
+  } catch (error) {
+    if (zoom === mine) hint('Full detail failed to load. Double-tap twice to retry.');
+  }
+}
+
+function zoomOut() {
+  if (!zoom) return;
+  zoom.stop.abort();
+  zoom = null;
+  for (const canvas of $('sensor').querySelectorAll('canvas')) canvas.width = canvas.height = 0; // iOS frees memory late otherwise
+  $('sensor').replaceChildren();
+  $('pan').hidden = true;
+  $('large').hidden = false;
+}
+
+/** Range of sensor rows on screen. */
+function visibleRows(z) {
+  const pan = $('pan'), {raw, ratio} = z;
+  const x0 = pan.scrollLeft * ratio, x1 = x0 + pan.clientWidth * ratio;
+  const y0 = pan.scrollTop * ratio, y1 = y0 + pan.clientHeight * ratio;
+  const [a, b] = raw.orientation === 3 ? [raw.height - y1, raw.height - y0]
+    : raw.orientation === 6 ? [raw.height - x1, raw.height - x0]
+    : raw.orientation === 8 ? [x0, x1] : [y0, y1];
+  return [Math.max(0, a), Math.min(raw.height, b)];
+}
+
+/** Loads strips from the middle of the screen outwards, re-checking the position after each one. */
+async function loadStrips(z) {
+  if (z.busy) return;
+  z.busy = true;
+  try {
+    while (zoom === z) {
+      const [top, bottom] = visibleRows(z);
+      const middle = (top + bottom) / 2 / STRIP - .5;
+      const near = (a, b) => Math.abs(a - middle) - Math.abs(b - middle);
+      const wanted = [];
+      for (let i = Math.floor(top / STRIP); i * STRIP < bottom; i++) if (!z.strips.has(i)) wanted.push(i);
+      if (!wanted.length) return hint();
+      hint('Loading full detail…');
+      const index = wanted.sort(near)[0];
+      const canvas = await decodeStrip(z, index);
+      if (zoom !== z) return;
+      z.strips.set(index, canvas);
+      $('sensor').append(canvas);
+      const far = [...z.strips.keys()].sort(near);
+      while (far.length * STRIP * z.raw.width > KEEP_PIXELS) {
+        const i = far.pop();
+        if ((i + 1) * STRIP > top && i * STRIP < bottom) break; // on screen
+        const old = z.strips.get(i);
+        z.strips.delete(i);
+        old.remove();
+        old.width = old.height = 0;
+      }
+    }
+  } finally {
+    z.busy = false;
+  }
+}
+
+async function fetchRows(z, first, count) {
+  const from = z.raw.offset + first * z.raw.stride;
+  const response = await fetch('/file/' + view.path, {
+    headers: {Range: `bytes=${from}-${from + count * z.raw.stride - 1}`}, signal: z.stop.signal, cache: 'no-store'});
+  if (response.status !== 206) throw new Error('No partial content');
+  return unpack(z, new Uint8Array(await response.arrayBuffer()), count);
+}
+
+/** Expands Sony's 8-bit compressed values to linear 14-bit. */
+function toneCurve(raw) {
+  const curve = new Uint16Array(4096), stops = [0, ...raw.curve.map(v => v >> 2 & 0xfff), 4095];
+  for (let i = 0; i < 5; i++)
+    for (let j = stops[i] + 1; j <= stops[i + 1]; j++) curve[j] = curve[j - 1] + (1 << i);
+  return curve;
+}
+
+/** Sensor values for whole rows. Compressed rows hold 16-byte blocks of 16 same-colour pixels. */
+function unpack(z, data, rows) {
+  const {raw, curve} = z;
+  if (!raw.packed) return {width: raw.stride / 2, values: new Uint16Array(data.buffer, 0, rows * raw.stride / 2)};
+  const width = raw.stride, values = new Uint16Array(rows * width);
+  for (let row = 0; row < rows; row++) {
+    for (let block = 0; block + 16 <= width; block += 16) {
+      const at = row * width + block;
+      const head = data[at] | data[at + 1] << 8 | data[at + 2] << 16 | data[at + 3] << 24;
+      const max = head & 0x7ff, min = head >>> 11 & 0x7ff, maxAt = head >>> 22 & 15, minAt = head >>> 26 & 15;
+      let shift = 0;
+      while (shift < 4 && 0x80 << shift <= max - min) shift++;
+      let out = row * width + (block & ~31) + (block >> 4 & 1), bit = 30;
+      for (let i = 0; i < 16; i++, out += 2) {
+        let value;
+        if (i === maxAt) value = max;
+        else if (i === minAt) value = min;
+        else {
+          const byte = at + (bit >> 3);
+          value = (((data[byte] | data[byte + 1] << 8) >> (bit & 7) & 0x7f) << shift) + min;
+          if (value > 0x7ff) value = 0x7ff;
+          bit += 7;
+        }
+        values[out] = curve[value << 1];
+      }
+    }
+  }
+  return {width, values};
+}
+
+/**
+ * Makes the RAW look like the camera's own preview: samples rows across the picture, then maps each
+ * colour's brightness distribution onto the preview's.
+ */
+async function matchColours(z, image) {
+  const {raw} = z, bins = 4096, samples = 16;
+  const counts = [0, 1, 2].map(() => new Float64Array(bins));
+  const rows = await Promise.all(Array.from({length: samples}, (_, i) =>
+    fetchRows(z, Math.floor((i + .5) * raw.height / samples) & ~1, 2)));
+  for (const {width, values} of rows) {
+    for (let x = 0; x < raw.width - 1; x += 2) {
+      counts[0][Math.min(bins - 1, values[x] >> 2)]++;
+      counts[1][Math.min(bins - 1, values[x + 1] >> 2)]++;
+      counts[2][Math.min(bins - 1, values[width + x + 1] >> 2)]++;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const context = canvas.getContext('2d', {willReadFrequently: true});
+  context.drawImage(image, 0, 0, 256, 256);
+  const pixels = context.getImageData(0, 0, 256, 256).data;
+  return counts.map((count, channel) => {
+    const target = new Float64Array(256);
+    for (let i = channel; i < pixels.length; i += 4) target[pixels[i]]++;
+    const total = count.reduce((a, b) => a + b), map = new Uint8ClampedArray(bins);
+    let seen = 0, level = 0, reached = target[0];
+    for (let i = 0; i < bins; i++) {
+      const middle = (seen + count[i] / 2) / total * 65536;
+      seen += count[i];
+      while (level < 255 && reached < middle) reached += target[++level];
+      map[i] = level;
+    }
+    return map;
+  });
+}
+
+async function decodeStrip(z, index) {
+  const {raw, colours: [red, green, blue]} = z;
+  const top = index * STRIP, height = Math.min(STRIP, raw.height - top);
+  // One extra row each side, for interpolating at the edges.
+  const first = Math.max(0, top - 1), last = Math.min(raw.rows, top + height + 1);
+  const {width, values} = await fetchRows(z, first, last - first);
+  const canvas = document.createElement('canvas');
+  canvas.width = raw.width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(raw.width, height), out = image.data;
+  for (let y = 0, o = 0; y < height; y++) {
+    const row = top + y, here = (row - first) * width;
+    const up = row > first ? here - width : here + width;
+    const down = row + 1 < last ? here + width : here - width;
+    for (let x = 0; x < raw.width; x++, o += 4) {
+      const left = x ? x - 1 : 1, right = x + 1 < width ? x + 1 : x - 1;
+      const own = values[here + x];
+      const beside = values[here + left] + values[here + right] >> 1;
+      const above = values[up + x] + values[down + x] >> 1;
+      let r, g, b;
+      if ((row ^ x) & 1) { // green pixel
+        g = own;
+        if (row & 1) { b = beside; r = above; } else { r = beside; b = above; }
+      } else {
+        g = beside + above >> 1;
+        const corners = values[up + left] + values[up + right] + values[down + left] + values[down + right] >> 2;
+        if (row & 1) { b = own; r = corners; } else { r = own; b = corners; }
+      }
+      out[o] = red[Math.min(4095, r >> 2)];
+      out[o + 1] = green[Math.min(4095, g >> 2)];
+      out[o + 2] = blue[Math.min(4095, b >> 2)];
+      out[o + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+  canvas.style.cssText = `top:${top / z.ratio}px;width:${raw.width / z.ratio}px;height:${height / z.ratio}px`;
+  return canvas;
+}
+
+onDoubleTap($('large'), zoomIn);
+
+let touch = null;
+$('large').addEventListener('touchstart', e => { touch = e.touches.length === 1 ? e.touches[0] : null; }, {passive: true});
+$('large').addEventListener('touchend', e => {
+  if (!touch) return;
+  const end = e.changedTouches[0], dx = end.clientX - touch.clientX, dy = end.clientY - touch.clientY;
+  touch = null;
+  if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+});
+document.addEventListener('keydown', e => {
+  if ($('viewer').open && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) step(e.key === 'ArrowRight' ? 1 : -1);
+});
+onDoubleTap($('pan'), () => { zoomOut(); hint(); });
+$('pan').addEventListener('scroll', () => {
+  if (zoom && zoom.colours) loadStrips(zoom).catch(() => { if (zoom) hint('Full detail failed to load. Move the picture to retry.'); });
+});
+
+async function openFolder() {
+  const mine = ++request;
+  files = [];
+  $('grid').replaceChildren();
+  $('more').hidden = true;
+  message('Loading…');
+  try {
+    const dir = $('folder').value;
+    const result = await get(dir === PICKED ? '/api/picked' : '/api/files?dir=' + dir);
+    if (mine !== request) return;
+    files = result;
+    redraw();
+  } catch (e) {
+    if (mine === request) message('Lost the camera. Check the Wi-Fi connection, then reload.');
+  }
+}
+
+$('folder').onchange = openFolder;
+$('type').onchange = redraw;
+$('more').onclick = showMore;
+$('clear').onclick = () => { selected.clear(); update(); redraw(); };
+$('close').onclick = () => $('viewer').close();
+$('viewer').onclose = () => {
+  if ($('viewer').open) return; // this event can arrive after the next photo was opened
+  zoomOut();
+  $('large').removeAttribute('src');
+};
+$('how').onclick = () => $('help').showModal();
+$('helped').onclick = () => $('help').close();
+// iPads report themselves as Macs, but Macs have no touch screen.
+if (/iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
+  $('photos').hidden = $('how').hidden = false;
+
+/** Shows what was picked on the camera, all selected and ready to save. Returns false if nothing new was. */
+async function loadPicked() {
+  const picked = await get('/api/picked');
+  const paths = picked.map(f => f.path).join();
+  if (paths === pickedPaths) return false;
+  pickedPaths = paths;
+  const folder = $('folder');
+  const old = [...folder.options].find(o => o.value === PICKED);
+  if (old) old.remove();
+  if (!picked.length) {
+    selected.clear();
+    update();
+    openFolder();
+    return true;
+  }
+  folder.prepend(new Option(`Picked on camera (${picked.length})`, PICKED));
+  folder.value = PICKED;
+  selected.clear();
+  for (const file of picked) selected.set(file.path, file.size);
+  update();
+  openFolder();
+  return true;
+}
+
+// Coming back to the page after picking more on the camera.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && $('folder').options.length && !$('viewer').open) loadPicked().catch(() => {});
+});
+
+(async () => {
+  try {
+    const folders = await get('/api/folders');
+    if (!folders.length) return message('No photos found on the card.');
+    $('folder').append(...folders.map(f => new Option(f)));
+    if (!await loadPicked()) openFolder();
+  } catch (e) {
+    message('Lost the camera. Check the Wi-Fi connection, then reload.');
+  }
+})();
+</script>
+</body>
+</html>

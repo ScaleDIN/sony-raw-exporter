@@ -1,0 +1,221 @@
+package com.rawexporter.core;
+
+import java.io.EOFException;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+
+/**
+ * Finds what the phone needs inside a photo without reading all of it. ARW is TIFF-based: IFD0 has
+ * the rotation and points at the preview, the sensor data and the Exif block; IFD1 points at the
+ * thumbnail. JPGs hold the same structure in their Exif segment, without preview or sensor data.
+ */
+public class PhotoInfo {
+    private static final int MAX_JPEG = 16 * 1024 * 1024;
+
+    public static class Jpeg {
+        public final long offset;
+        public final int length;
+
+        Jpeg(long offset, int length) {
+            this.offset = offset;
+            this.length = length;
+        }
+
+        public byte[] read(File file) throws IOException {
+            RandomAccessFile in = new RandomAccessFile(file, "r");
+            try {
+                byte[] data = new byte[length];
+                in.seek(offset);
+                in.readFully(data);
+                return data;
+            } finally {
+                in.close();
+            }
+        }
+    }
+
+    /** Where the sensor data is and how it is stored. */
+    public static class Raw {
+        public final long offset, rowBytes;
+        public final int rows, width, height;
+        /** Sony's 8-bit compression, as opposed to 14 bits in 16. */
+        public final boolean packed;
+        final long[] curve;
+
+        Raw(long offset, long rowBytes, int rows, int width, int height, boolean packed, long[] curve) {
+            this.offset = offset;
+            this.rowBytes = rowBytes;
+            this.rows = rows;
+            this.width = width;
+            this.height = height;
+            this.packed = packed;
+            this.curve = curve;
+        }
+
+        /** Sensor pixels per row, a few more than the picture's width. */
+        int stride() {
+            return (int) (packed ? rowBytes : rowBytes / 2);
+        }
+    }
+
+    /** The tags of interest from one IFD; 0 when absent. */
+    private static class Ifd {
+        long width, height, compression, strip, stripBytes, subIfd, exif, orientation;
+        long jpegStart, jpegLength, pixelsX, pixelsY;
+        final long[] curve = new long[4];
+        boolean rggb;
+        long next;
+    }
+
+    /** Embedded images, or null. */
+    public Jpeg thumbnail, preview;
+    /** Exif orientation, 1 to 8. */
+    public int orientation = 1;
+    /** Null if there is no sensor data in a supported format. */
+    public Raw raw;
+
+    private final RandomAccessFile in;
+    private boolean little;
+
+    private PhotoInfo(RandomAccessFile in) {
+        this.in = in;
+    }
+
+    /** Fields stay null if the file is damaged or of an unknown kind. */
+    public static PhotoInfo read(File file) throws IOException {
+        RandomAccessFile in = new RandomAccessFile(file, "r");
+        PhotoInfo info = new PhotoInfo(in);
+        try {
+            info.parse();
+        } catch (EOFException e) {
+            // truncated file: keep whatever was found
+        } finally {
+            in.close();
+        }
+        return info;
+    }
+
+    private void parse() throws IOException {
+        long base = tiffBase();
+        if (base < 0) return;
+        in.seek(base);
+        int order = in.readUnsignedShort();
+        if (order != 0x4949 && order != 0x4D4D) return;
+        little = order == 0x4949;
+        if (u16() != 42) return;
+
+        Ifd main = ifd(base, u32());
+        if (main.orientation >= 1 && main.orientation <= 8) orientation = (int) main.orientation;
+        preview = jpeg(base, main);
+        if (main.next != 0) thumbnail = jpeg(base, ifd(base, main.next));
+        if (thumbnail == null) thumbnail = preview;
+        if (preview == null) preview = thumbnail;
+        if (main.subIfd != 0) {
+            Ifd exif = main.exif == 0 ? new Ifd() : ifd(base, main.exif);
+            raw = sensorData(ifd(base, main.subIfd), exif);
+        }
+    }
+
+    private Raw sensorData(Ifd raw, Ifd exif) throws IOException {
+        long pixels = raw.width * raw.height;
+        boolean packed = raw.compression == 32767 && raw.stripBytes == pixels; // 8 bits per pixel
+        boolean plain = raw.compression == 1 && raw.stripBytes == pixels * 2;  // 14 bits in 16
+        if (pixels == 0 || !raw.rggb || !(packed || plain) || raw.strip + raw.stripBytes > in.length()) return null;
+        // The sensor area is a little larger than the picture.
+        boolean cropped = exif.pixelsX > 0 && exif.pixelsX <= raw.width && exif.pixelsY > 0 && exif.pixelsY <= raw.height;
+        return new Raw(raw.strip, raw.stripBytes / raw.height, (int) raw.height,
+            (int) (cropped ? exif.pixelsX : raw.width), (int) (cropped ? exif.pixelsY : raw.height), packed, raw.curve);
+    }
+
+    /** The same for the web page, which does its own decoding; null without sensor data. */
+    String rawJson() {
+        if (raw == null) return null;
+        return "{\"offset\":" + raw.offset + ",\"stride\":" + raw.rowBytes + ",\"rows\":" + raw.rows
+            + ",\"packed\":" + raw.packed + ",\"width\":" + raw.width + ",\"height\":" + raw.height
+            + ",\"orientation\":" + orientation
+            + ",\"curve\":[" + raw.curve[0] + "," + raw.curve[1] + "," + raw.curve[2] + "," + raw.curve[3] + "]}";
+    }
+
+    private Ifd ifd(long base, long offset) throws IOException {
+        Ifd ifd = new Ifd();
+        in.seek(base + offset);
+        int count = u16();
+        for (int i = 0; i < count; i++) {
+            long entry = base + offset + 2 + 12L * i;
+            in.seek(entry);
+            int tag = u16(), type = u16();
+            long items = u32();
+            long value = type == 3 ? u16() : u32();
+            switch (tag) {
+                case 0x0100: ifd.width = value; break;
+                case 0x0101: ifd.height = value; break;
+                case 0x0103: ifd.compression = value; break;
+                case 0x0111: ifd.strip = value; break;
+                case 0x0112: ifd.orientation = value; break;
+                case 0x0117: ifd.stripBytes = value; break;
+                case 0x014A: ifd.subIfd = value; break;
+                case 0x0201: ifd.jpegStart = value; break;
+                case 0x0202: ifd.jpegLength = value; break;
+                case 0x8769: ifd.exif = value; break;
+                case 0xA002: ifd.pixelsX = value; break;
+                case 0xA003: ifd.pixelsY = value; break;
+                case 0x828E:
+                    in.seek(entry + 8);
+                    ifd.rggb = items == 4 && in.readInt() == 0x00010102;
+                    break;
+                case 0x7010: // Sony tone curve: four 16-bit values, stored elsewhere
+                    if (type != 3 || items != 4) break;
+                    in.seek(entry + 8);
+                    in.seek(base + u32());
+                    for (int j = 0; j < 4; j++) ifd.curve[j] = u16();
+                    break;
+                default:
+            }
+        }
+        in.seek(base + offset + 2 + 12L * count);
+        ifd.next = u32();
+        return ifd;
+    }
+
+    private Jpeg jpeg(long base, Ifd ifd) throws IOException {
+        long offset = base + ifd.jpegStart;
+        if (ifd.jpegStart == 0 || ifd.jpegLength < 4 || ifd.jpegLength > MAX_JPEG
+            || offset + ifd.jpegLength > in.length()) return null;
+        in.seek(offset);
+        return in.readUnsignedShort() == 0xFFD8 ? new Jpeg(offset, (int) ifd.jpegLength) : null;
+    }
+
+    /** Offset of the TIFF header: 0 for an ARW, inside the Exif segment for a JPG, -1 if none. */
+    private long tiffBase() throws IOException {
+        in.seek(0);
+        if (in.readUnsignedShort() != 0xFFD8) return 0;
+        while (true) {
+            int marker = in.readUnsignedShort();
+            if ((marker & 0xFF00) != 0xFF00 || marker == 0xFFDA) return -1;
+            int length = in.readUnsignedShort();
+            long next = in.getFilePointer() + length - 2;
+            if (marker == 0xFFE1 && length >= 8 && in.readInt() == 0x45786966 && in.readUnsignedShort() == 0)
+                return in.getFilePointer();
+            in.seek(next);
+        }
+    }
+
+    /** An Exif segment holding only the rotation; embedded JPEGs lack one, so browsers show them sideways. */
+    static byte[] orientationSegment(int orientation) {
+        return new byte[] {(byte) 0xFF, (byte) 0xE1, 0, 34, 'E', 'x', 'i', 'f', 0, 0,
+            'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1,
+            0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte) orientation, 0, 0,
+            0, 0, 0, 0};
+    }
+
+    private int u16() throws IOException {
+        int value = in.readUnsignedShort();
+        return little ? (value >> 8) | ((value & 0xFF) << 8) : value;
+    }
+
+    private long u32() throws IOException {
+        int value = in.readInt();
+        return (little ? Integer.reverseBytes(value) : value) & 0xFFFFFFFFL;
+    }
+}

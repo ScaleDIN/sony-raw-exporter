@@ -1,0 +1,5 @@
+# Private signing key: never publish
+*.jks
+*.keystore
+
+build/

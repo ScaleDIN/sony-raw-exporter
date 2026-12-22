@@ -1,0 +1,2 @@
+package android.os; import java.util.*; import java.util.concurrent.*;
+public class Handler { public static final LinkedBlockingQueue<Runnable> q=new LinkedBlockingQueue<>(); public static final List<Runnable> later=new ArrayList<>(); public boolean post(Runnable r){q.add(r);return true;} public boolean postDelayed(Runnable r,long d){later.add(r);return true;} public void removeCallbacks(Runnable r){later.remove(r);} public void removeCallbacksAndMessages(Object o){q.clear();later.clear();} }
