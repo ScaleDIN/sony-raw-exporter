@@ -47,3 +47,7 @@ Keep `signing.jks`, which the first build creates: updates must be signed with t
 
     javac -d build\test src\com\rawexporter\core\*.java test\ServerTest.java
     java "-Djdk.net.unixdomain.tmpdir=C:/Users/Public" -cp build\test ServerTest
+
+## License
+
+MIT, see [LICENSE](LICENSE). Not affiliated with or endorsed by Sony.
