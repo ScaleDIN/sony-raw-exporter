@@ -2,9 +2,9 @@
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
 camera's own Wi-Fi, for editing in Lightroom. Current version: **1.12** (`build/RawExporter.apk`), which gives the RAW histogram
-each photo's own black level. It is tested on a PC only, and **not released yet**.
+each photo's own black level. It is tested on a PC only, not on a camera.
 `README.md` covers installing and using it. Latest release:
-[v1.11](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.11).
+[v1.12](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.12).
 
 ## Status
 
