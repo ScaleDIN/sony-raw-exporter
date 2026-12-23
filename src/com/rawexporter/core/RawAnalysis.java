@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Exposure and focus checks on a RAW's sensor data. Both sample the picture, so they stay quick. */
 public class RawAnalysis {
+    /** Close enough for comparing sharpness, which was tuned with it; the histogram uses the photo's own black. */
     private static final int BLACK = 512, CLIPPED = 16200, WHITE = 16383;
     static final int BINS = 29; // half stops of brightness
 
@@ -53,8 +54,9 @@ public class RawAnalysis {
     public static Histogram histogram(File file, PhotoInfo.Raw raw) throws IOException {
         Histogram result = new Histogram();
         int[] scale = new int[WHITE + 1];
+        int black = BlackLevel.read(file, raw.privateData);
         for (int i = 0; i <= WHITE; i++)
-            scale[i] = (int) (255 * Math.pow(Math.max(0, i - BLACK) / (double) (WHITE - BLACK), 1 / 2.2));
+            scale[i] = (int) (255 * Math.pow(Math.max(0, i - black) / (double) (WHITE - black), 1 / 2.2));
         int samples = 48, width = raw.width & ~1, total = 0;
         int[] over = new int[3];
         int[] v = new int[2 * width];

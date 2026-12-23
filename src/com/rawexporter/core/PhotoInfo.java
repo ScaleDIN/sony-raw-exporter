@@ -43,8 +43,10 @@ public class PhotoInfo {
         /** Sony's 8-bit compression, as opposed to 14 bits in 16. */
         public final boolean packed;
         final long[] curve;
+        /** Where Sony's private data is listed, for BlackLevel; 0 if absent. */
+        final long privateData;
 
-        Raw(long offset, long rowBytes, int rows, int width, int height, boolean packed, long[] curve) {
+        Raw(long offset, long rowBytes, int rows, int width, int height, boolean packed, long[] curve, long privateData) {
             this.offset = offset;
             this.rowBytes = rowBytes;
             this.rows = rows;
@@ -52,6 +54,7 @@ public class PhotoInfo {
             this.height = height;
             this.packed = packed;
             this.curve = curve;
+            this.privateData = privateData;
         }
 
         /** Sensor pixels per row, a few more than the picture's width. */
@@ -76,7 +79,7 @@ public class PhotoInfo {
         long width, height, compression, strip, stripBytes, subIfd, exif, orientation;
         long jpegStart, jpegLength, pixelsX, pixelsY, makerNote;
         final long[] focus = new long[4]; // image width and height, focus x and y
-        long iso, releaseMode, time;
+        long iso, releaseMode, time, privateData;
         int focusMode = -1, focusArea = -1;
         final long[] curve = new long[4];
         boolean rggb;
@@ -136,7 +139,7 @@ public class PhotoInfo {
         if (thumbnail == null) thumbnail = preview;
         if (preview == null) preview = thumbnail;
         Ifd exif = main.exif == 0 ? new Ifd() : ifd(base, main.exif);
-        if (main.subIfd != 0) raw = sensorData(ifd(base, main.subIfd), exif);
+        if (main.subIfd != 0) raw = sensorData(ifd(base, main.subIfd), exif, little && main.privateData != 0 ? base + main.privateData : 0);
         time = exif.time;
         iso = (int) exif.iso;
         if (exif.makerNote != 0) findFocus(base, exif.makerNote);
@@ -172,7 +175,7 @@ public class PhotoInfo {
         return value;
     }
 
-    private Raw sensorData(Ifd raw, Ifd exif) throws IOException {
+    private Raw sensorData(Ifd raw, Ifd exif, long privateData) throws IOException {
         long pixels = raw.width * raw.height;
         boolean packed = raw.compression == 32767 && raw.stripBytes == pixels; // 8 bits per pixel
         boolean plain = raw.compression == 1 && raw.stripBytes == pixels * 2;  // 14 bits in 16
@@ -180,7 +183,7 @@ public class PhotoInfo {
         // The sensor area is a little larger than the picture.
         boolean cropped = exif.pixelsX > 0 && exif.pixelsX <= raw.width && exif.pixelsY > 0 && exif.pixelsY <= raw.height;
         return new Raw(raw.strip, raw.stripBytes / raw.height, (int) raw.height,
-            (int) (cropped ? exif.pixelsX : raw.width), (int) (cropped ? exif.pixelsY : raw.height), packed, raw.curve);
+            (int) (cropped ? exif.pixelsX : raw.width), (int) (cropped ? exif.pixelsY : raw.height), packed, raw.curve, privateData);
     }
 
     /** The same for the web page, which does its own decoding; null without sensor data. */
@@ -213,6 +216,7 @@ public class PhotoInfo {
                 case 0x0201: ifd.jpegStart = value; break;
                 case 0x0202: ifd.jpegLength = value; break;
                 case 0x8769: ifd.exif = value; break;
+                case 0xC634: ifd.privateData = items == 4 ? value : 0; break;
                 case 0x8827: ifd.iso = value; break;
                 case 0xB049: ifd.releaseMode = value; break;
                 case 0x9003: // "2026:12:23 09:41:28"

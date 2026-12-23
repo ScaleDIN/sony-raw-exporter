@@ -1,10 +1,10 @@
 # RAW Exporter: handoff (2026-12-23)
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
-camera's own Wi-Fi, for editing in Lightroom. Current version: **1.11** (`build/RawExporter.apk`). 1.10 added the burst comparison; 1.11 makes it quicker,
-with a progress box and more telling percentages.
+camera's own Wi-Fi, for editing in Lightroom. Current version: **1.12** (`build/RawExporter.apk`), which gives the RAW histogram
+each photo's own black level. It is tested on a PC only, and **not released yet**.
 `README.md` covers installing and using it. Latest release:
-[v1.11](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.11); nothing is waiting to be built.
+[v1.11](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.11).
 
 ## Status
 
@@ -34,7 +34,7 @@ Devices: RX100 V, RX1R II, iPhone.
    the **Receive** box must be set to **Text** (turn on Share Sheet first to unlock it), and it must be
    **Save to Photo Album**, not **Save File**. The release notes cover this until then.
 4. Get results for the burst comparison from the RX1R II.
-5. Ship 3 with any fixes from 1, 2 and 4 as version 1.12 (`versionCode` 13).
+5. Ship 3 with any fixes from 1, 2 and 4 as version 1.13 (`versionCode` 14).
 
 Ideas discussed, not requested: hide already downloaded photos, copy to a PC or NAS over home Wi-Fi.
 
@@ -50,7 +50,8 @@ Ideas discussed, not requested: hide already downloaded photos, copy to a PC or 
 ## Code map
 
 - `src/com/rawexporter/core/`: plain Java, runs on a PC. `PhotoServer` (read-only HTTP), `Catalog` (card
-  contents), `PhotoInfo` (ARW/JPG structure, through `HeaderReader`), `RawImage` (sensor decoding), `RawAnalysis` (histogram, sharpness), `Burst`
+  contents), `PhotoInfo` (ARW/JPG structure, through `HeaderReader`), `RawImage` (sensor decoding), `RawAnalysis` (histogram, sharpness), `BlackLevel` (from
+  Sony's scrambled private data), `Burst`
   (finding and ranking bursts), `QrCode`.
 - `src/com/rawexporter/`: Android. `MainActivity` (buttons, lifecycle), `PickerView`, `Zoomer`, `ShareView`,
   `Hotspot` with `P2pHotspot` (Android 4.1) and `LegacyHotspot` (2.3).
@@ -65,6 +66,8 @@ Ideas discussed, not requested: hide already downloaded photos, copy to a PC or 
 - Raise `versionCode` in `AndroidManifest.xml` for each release.
 - The camera's screen defaults to 16 levels per colour; `setFullColour` switches it and must switch back.
 - Only APIs from Android 2.3 may be used, except in code that runs only on 4.1.
+- Black is 800 on the RX100 V and 512 on the RX1R II. Only the histogram uses the real value; the sharpness and burst checks keep
+  512 for both, as they were tuned with it.
 - `-parameters` in `build.ps1` is needed: the old D8 crashes on newer JDKs' class files without it.
 - Sony writes the exact centre as focus point when it has none, so `PhotoInfo.findFocus` only believes a
   centre in the Centre and Spot focus areas. Tags `0x2027` and `0x9402`, meanings from ExifTool's `Sony.pm`.

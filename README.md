@@ -54,6 +54,10 @@ Installing unofficial apps is at your own risk. Back up the card and charge the 
 Anyone with the Wi-Fi password can see the photos while the app is open. Auto power-off is disabled
 until you exit.
 
+## Camera looks
+
+[CAMERA-LOOKS.md](CAMERA-LOOKS.md) has settings for the cameras' own menus that imitate Sony's newer Creative Looks.
+
 ## Build
 
     .\build.ps1 -BuildTools <build-tools 30.0.2 folder> -Platform <android-16 platform folder>
