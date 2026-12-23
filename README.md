@@ -5,7 +5,7 @@ including original `.ARW` files, to any phone browser. It is read-only: it canno
 photos. Aimed at the RX100 V (DSC-RX100M5) and RX1R II (DSC-RX1RM2).
 
 **Status:** works on an RX100 V with an iPhone, including saving to Photos. Not yet tried on an RX1R II.
-The histogram works there too; the focus point (1.7) and half-press exit (1.9) are tested on a PC only. See HANDOFF.md for details.
+The sharpness check was tuned on two sample photos only. See HANDOFF.md for details.
 
 ## Install
 

@@ -1,8 +1,7 @@
-# RAW Exporter: handoff (2026-12-22)
+# RAW Exporter: handoff (2026-12-23)
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
-camera's own Wi-Fi, for editing in Lightroom. Current version: **1.9** (`build/RawExporter.apk`);
-the latest GitHub release is 1.4.
+camera's own Wi-Fi, for editing in Lightroom. Current version: **1.9** (`build/RawExporter.apk`).
 `README.md` covers installing and using it.
 
 ## Status
@@ -16,16 +15,15 @@ Devices: RX100 V, RX1R II, iPhone.
 | "Camera to Photos" iPhone shortcut | Works |
 | RX1R II | **Never installed.** Zoom decoding tested on a PC with one sample RAW |
 | Histogram and sharpness overlay | Work on the RX100 V; sharpness takes 1.4 s there on 4 cores (1.6) |
-| Half-press returns to shooting, from every screen (1.9) | **Not yet run on a camera.** Uses the `pullingback_key` list Sony's playback registers, with `finish()` as fallback. The RX100 V is known to send 517 to the app |
-| Focus point (1.7, shown in all previews since 1.8) | **Not yet run on a camera.** Off-centre and portrait cases tested only with edited sample files |
+| Half-press returns to shooting | Works on the RX100 V, in a second or two. It sends 517 to the app; the `pullingback_key` list Sony's playback registers is set too |
+| Focus point | Right on the RX100 V, portrait included. These models don't record the size of the focus frame (tag `0x2037`) |
 | Uncompressed RAW | Decoding tested on a PC with a converted file, not one from a camera; phone page **untested** |
 | Android 2.3 cameras (`LegacyHotspot`) | **Untested**, neither camera should need it |
 | Large batches through the shortcut | **Untested** |
 
 ## Next steps
 
-1. Hear whether the sharp areas and the focus point look right on the user's own photos, above all in
-   **portrait** shots: the focus position is assumed to be relative to the unrotated photo. Then release.
+1. Tune the sharpness limits if the user reports photos it gets wrong; high-ISO shots are untested.
 2. Get results from the RX1R II. If a button does nothing there, the grid's bottom line shows
    `Unused button: code X / Y` for anything unrecognised; button codes are handled in `MainActivity`.
 3. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
