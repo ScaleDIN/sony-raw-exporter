@@ -59,10 +59,23 @@ public class PhotoInfo {
         }
     }
 
+    /** Where the camera focused, as Sony cameras note it for their own playback zoom. */
+    public static class Focus {
+        /** Position as a fraction of the stored, unrotated photo. */
+        public final double x, y;
+
+        Focus(double x, double y) {
+            this.x = x;
+            this.y = y;
+        }
+    }
+
     /** The tags of interest from one IFD; 0 when absent. */
     private static class Ifd {
         long width, height, compression, strip, stripBytes, subIfd, exif, orientation;
-        long jpegStart, jpegLength, pixelsX, pixelsY;
+        long jpegStart, jpegLength, pixelsX, pixelsY, makerNote;
+        final long[] focus = new long[4]; // image width and height, focus x and y
+        int focusMode = -1, focusArea = -1;
         final long[] curve = new long[4];
         boolean rggb;
         long next;
@@ -74,6 +87,10 @@ public class PhotoInfo {
     public int orientation = 1;
     /** Null if there is no sensor data in a supported format. */
     public Raw raw;
+
+    /** Null if the camera didn't record it, or was focused by hand. */
+    public Focus focus;
+    public boolean manualFocus;
 
     private final RandomAccessFile in;
     private boolean little;
@@ -111,10 +128,29 @@ public class PhotoInfo {
         if (main.next != 0) thumbnail = jpeg(base, ifd(base, main.next));
         if (thumbnail == null) thumbnail = preview;
         if (preview == null) preview = thumbnail;
-        if (main.subIfd != 0) {
-            Ifd exif = main.exif == 0 ? new Ifd() : ifd(base, main.exif);
-            raw = sensorData(ifd(base, main.subIfd), exif);
-        }
+        Ifd exif = main.exif == 0 ? new Ifd() : ifd(base, main.exif);
+        if (main.subIfd != 0) raw = sensorData(ifd(base, main.subIfd), exif);
+        if (exif.makerNote != 0) findFocus(base, exif.makerNote);
+    }
+
+    /** Reads Sony's private data (tag numbers and meanings from ExifTool). */
+    private void findFocus(long base, long offset) throws IOException {
+        in.seek(base + offset);
+        boolean named = in.readInt() == 0x534F4E59; // JPGs put "SONY DSC" and padding in front
+        Ifd note = ifd(base, named ? offset + 12 : offset);
+        manualFocus = note.focusMode == 0;
+        long width = note.focus[0], height = note.focus[1], x = note.focus[2], y = note.focus[3];
+        if (manualFocus || width == 0 || height == 0 || x == 0 && y == 0 || x >= width || y >= height) return;
+        // Without a known position the camera writes the centre; believe that only if it was told to focus there.
+        boolean centre = Math.abs(2 * x - width) <= 2 && Math.abs(2 * y - height) <= 2;
+        boolean spot = note.focusArea == 1 || note.focusArea == 2 || note.focusArea == 3 || note.focusArea == 12;
+        if (!centre || spot) focus = new Focus((double) x / width, (double) y / height);
+    }
+
+    /** Undoes Sony's byte scrambling, which cubes each value modulo 249. */
+    private static int unscramble(int value) {
+        for (int i = 0; i < 249; i++) if (i * i * i % 249 == value) return i;
+        return value;
     }
 
     private Raw sensorData(Ifd raw, Ifd exif) throws IOException {
@@ -158,6 +194,7 @@ public class PhotoInfo {
                 case 0x0201: ifd.jpegStart = value; break;
                 case 0x0202: ifd.jpegLength = value; break;
                 case 0x8769: ifd.exif = value; break;
+                case 0x927C: ifd.makerNote = value; break;
                 case 0xA002: ifd.pixelsX = value; break;
                 case 0xA003: ifd.pixelsY = value; break;
                 case 0x828E:
@@ -169,6 +206,19 @@ public class PhotoInfo {
                     in.seek(entry + 8);
                     in.seek(base + u32());
                     for (int j = 0; j < 4; j++) ifd.curve[j] = u16();
+                    break;
+                case 0x2027: // Sony focus location
+                    if (type != 3 || items != 4) break;
+                    in.seek(entry + 8);
+                    in.seek(base + u32());
+                    for (int j = 0; j < 4; j++) ifd.focus[j] = u16();
+                    break;
+                case 0x9402: // Sony focus settings, scrambled
+                    if (items < 0x18) break;
+                    in.seek(entry + 8);
+                    in.seek(base + u32() + 0x16);
+                    ifd.focusMode = unscramble(in.readUnsignedByte()) & 0x7F;
+                    ifd.focusArea = unscramble(in.readUnsignedByte());
                     break;
                 default:
             }

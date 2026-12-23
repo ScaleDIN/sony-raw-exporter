@@ -1,7 +1,7 @@
 # RAW Exporter: handoff (2026-12-22)
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
-camera's own Wi-Fi, for editing in Lightroom. Current version: **1.6** (`build/RawExporter.apk`);
+camera's own Wi-Fi, for editing in Lightroom. Current version: **1.7** (`build/RawExporter.apk`);
 the latest GitHub release is 1.4.
 `README.md` covers installing and using it.
 
@@ -15,15 +15,16 @@ Devices: RX100 V, RX1R II, iPhone.
 | On-camera picker, full colour, zoom lever, wheel | Work on the RX100 V |
 | "Camera to Photos" iPhone shortcut | Works |
 | RX1R II | **Never installed.** Zoom decoding tested on a PC with one sample RAW |
-| Histogram and sharpness overlay | Run on the RX100 V in 1.5; sharpness was slow, reworked in 1.6 (**no timing yet**) |
+| Histogram and sharpness overlay | Work on the RX100 V; sharpness takes 1.4 s there on 4 cores (1.6) |
+| Focus point (1.7) | **Not yet run on a camera.** Off-centre and portrait cases tested only with edited sample files |
 | Uncompressed RAW | Decoding tested on a PC with a converted file, not one from a camera; phone page **untested** |
 | Android 2.3 cameras (`LegacyHotspot`) | **Untested**, neither camera should need it |
 | Large batches through the shortcut | **Untested** |
 
 ## Next steps
 
-1. Get the sharpness time and core count shown at the bottom right on the RX100 V, and whether the sharp areas
-   look right. Then remove that readout (`drawOverlay`) and release.
+1. Hear whether the sharp areas and the focus point look right on the user's own photos, above all in
+   **portrait** shots: the focus position is assumed to be relative to the unrotated photo. Then release.
 2. Get results from the RX1R II. If a button does nothing there, the grid's bottom line shows
    `Unused button: code X / Y` for anything unrecognised; button codes are handled in `MainActivity`.
 3. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
@@ -50,6 +51,8 @@ Ideas discussed, not requested: hide already downloaded photos, copy to a PC or 
 - The camera's screen defaults to 16 levels per colour; `setFullColour` switches it and must switch back.
 - Only APIs from Android 2.3 may be used, except in code that runs only on 4.1.
 - `-parameters` in `build.ps1` is needed: the old D8 crashes on newer JDKs' class files without it.
+- Sony writes the exact centre as focus point when it has none, so `PhotoInfo.findFocus` only believes a
+  centre in the Centre and Spot focus areas. Tags `0x2027` and `0x9402`, meanings from ExifTool's `Sony.pm`.
 - The shortcut's name and the `/photo/` address are shared between the page and the user's iPhone.
 
 ## Build

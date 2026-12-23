@@ -89,6 +89,7 @@ class PickerView extends View {
     private int current;
     private int zoom = GRID;
     private double centreX = 0.5, centreY = 0.5; // as a fraction of the stored photo; kept between photos
+    private boolean aiming; // move to the most interesting spot as soon as the photo is ready
     private Zoomer zoomer;
     private Runnable panning;
     private String note;
@@ -133,6 +134,7 @@ class PickerView extends View {
         if (rows != 0 && zoom == GRID && (target < 0 || (target >= photos.size() && current / COLUMNS == (photos.size() - 1) / COLUMNS)))
             target = current;
         target = Math.max(0, Math.min(photos.size() - 1, target));
+        if (zoomer != null) aiming = false;
         if (target != current) direction = target > current ? 1 : -1;
         current = target;
         if (zoom != GRID) loadLarge();
@@ -201,11 +203,7 @@ class PickerView extends View {
         stopPanning();
         if (zoom <= FIT && value > FIT) {
             centreX = centreY = 0.5;
-            Checks done = overlay == SHARPNESS ? checks.get(photos.get(current)) : null;
-            if (done != null && done.sharpness != null && done.sharpness.bestX >= 0 && zoomer != null) {
-                centreX = (double) done.sharpness.bestX / zoomer.width;
-                centreY = (double) done.sharpness.bestY / zoomer.height;
-            }
+            aiming = true;
         }
         zoom = value;
         if (zoom == GRID) {
@@ -213,6 +211,19 @@ class PickerView extends View {
             dropLarge();
         } else loadLarge();
         invalidate();
+    }
+
+    /** To the camera's focus point; else, with the sharpness view on, the sharpest spot; else the middle. */
+    private void aim() {
+        aiming = false;
+        Checks done = overlay == SHARPNESS ? checks.get(photos.get(current)) : null;
+        if (large.info.focus != null) {
+            centreX = large.info.focus.x;
+            centreY = large.info.focus.y;
+        } else if (done != null && done.sharpness != null && done.sharpness.bestX >= 0) {
+            centreX = (double) done.sharpness.bestX / zoomer.width;
+            centreY = (double) done.sharpness.bestY / zoomer.height;
+        }
     }
 
     /** Moves the magnified view, and keeps moving until stopPanning. */
@@ -241,6 +252,7 @@ class PickerView extends View {
         int turn = large.orientation;
         int x = turn == 6 ? dy : turn == 8 ? -dy : turn == 3 ? -dx : dx;
         int y = turn == 6 ? -dx : turn == 8 ? dx : turn == 3 ? -dy : dy;
+        aiming = false;
         double beforeX = centreX, beforeY = centreY;
         centreX += (double) x * zoom / zoomer.width;
         centreY += (double) y * zoom / zoomer.height;
@@ -325,6 +337,7 @@ class PickerView extends View {
         Picture picture = large != null ? large : thumbs.get(path);
         String name = path.substring(path.indexOf('/') + 1);
         if (zoom > FIT && zoomer != null) {
+            if (aiming) aim();
             clampCentre();
             boolean complete = zoomer.draw(canvas, area, (int) (centreX * zoomer.width), (int) (centreY * zoomer.height), zoom, paint);
             drawMap(canvas, area, unit);
@@ -334,7 +347,7 @@ class PickerView extends View {
             if (overlay != PLAIN && large != null && large.bitmap != null) {
                 String status = drawOverlay(canvas, path, area, unit);
                 if (status != null) {
-                    fill(canvas, new RectF(area.centerX() - 150 * unit, area.bottom - 34 * unit, area.centerX() + 150 * unit, area.bottom - 6 * unit), 0xB0000000);
+                    fill(canvas, new RectF(area.centerX() - 165 * unit, area.bottom - 34 * unit, area.centerX() + 165 * unit, area.bottom - 6 * unit), 0xB0000000);
                     text(canvas, status, area.centerX(), area.bottom - 14 * unit, 19 * unit, Color.WHITE, Paint.Align.CENTER);
                 }
             }
@@ -358,17 +371,50 @@ class PickerView extends View {
             drawHistogram(canvas, done.histogram, raw, area, unit);
             return null;
         }
-        if (!raw) return "Sharpness needs a RAW file";
+        if (!raw) {
+            drawFocus(canvas, area, unit);
+            return "Sharpness needs a RAW file";
+        }
         if (!done.sharpnessDone) {
             check(path, large);
+            drawFocus(canvas, area, unit);
             return "Checking sharpness...";
         }
         checkAhead();
         if (done.sharpness == null) return "Sharpness not available";
         drawSharpness(canvas, done.sharpness, area, unit);
-        String time = String.format(java.util.Locale.US, "%.1f s, %d core%s", done.sharpness.millis / 1000f, done.sharpness.cores, done.sharpness.cores == 1 ? "" : "s");
-        text(canvas, time, area.right - 8 * unit, area.bottom - 10 * unit, 15 * unit, Color.LTGRAY, Paint.Align.RIGHT);
-        return done.sharpness.bestX < 0 ? "Nothing clearly sharp found" : null;
+        drawFocus(canvas, area, unit);
+        PhotoInfo.Focus focus = large.info.focus;
+        if (focus != null) {
+            boolean sharp = done.sharpness.sharpNear(focus.x * large.fullWidth, focus.y * large.fullHeight, large.fullWidth / 36);
+            return sharp ? "Sharp at the focus point" : "No sharp detail at the focus point";
+        }
+        if (done.sharpness.bestX < 0) return "Nothing clearly sharp found";
+        return large.info.manualFocus ? "Manual focus" : "Focus point not recorded";
+    }
+
+    /** Green corners, like the camera's own focus frame. */
+    private void drawFocus(Canvas canvas, RectF area, float unit) {
+        PhotoInfo.Focus focus = large.info.focus;
+        if (focus == null) return;
+        boolean sideways = large.orientation == 6 || large.orientation == 8;
+        float w = large.fullWidth, h = large.fullHeight;
+        float scale = Math.min(area.width() / (sideways ? h : w), area.height() / (sideways ? w : h));
+        canvas.save();
+        canvas.translate(area.centerX(), area.centerY());
+        canvas.rotate(Zoomer.rotation(large.orientation));
+        float x = (float) (focus.x - 0.5) * w * scale, y = (float) (focus.y - 0.5) * h * scale;
+        float half = 24 * unit, arm = 13 * unit;
+        paint.setColor(0xFF30F060);
+        paint.setStrokeWidth(3 * unit);
+        for (int sx = -1; sx <= 1; sx += 2) {
+            for (int sy = -1; sy <= 1; sy += 2) {
+                float cx = x + sx * half, cy = y + sy * half;
+                canvas.drawLine(cx, cy, cx - sx * arm, cy, paint);
+                canvas.drawLine(cx, cy, cx, cy - sy * arm, paint);
+            }
+        }
+        canvas.restore();
     }
 
     /** Starts the current check for a photo unless it is done or running. The picture is only needed for a JPG. */

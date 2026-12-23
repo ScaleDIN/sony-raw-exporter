@@ -24,8 +24,15 @@ public class RawAnalysis {
         public float[] values;
         /** Middle of the sharpest part, in sensor pixels; -1 if nothing is clearly sharp. */
         public int bestX = -1, bestY = -1;
-        /** How long the check took, and on how many processor cores. */
-        public int millis, cores;
+
+        /** Whether there is sharp detail within a given distance, in sensor pixels, of a point. */
+        public boolean sharpNear(double x, double y, int distance) {
+            for (int i = 0; i < values.length; i++) {
+                if (values[i] > 0.3f && Math.abs((i % columns + 0.5) * cell - x) <= distance
+                    && Math.abs((i / columns + 0.5) * cell - y) <= distance) return true;
+            }
+            return false;
+        }
     }
 
     public static Histogram histogram(File file, PhotoInfo.Raw raw) throws IOException {
@@ -63,7 +70,6 @@ public class RawAnalysis {
      * each, so it can be taken off. Reads 8 rows per row of cells. Returns null if cancelled.
      */
     public static Sharpness sharpness(final File file, final PhotoInfo.Raw raw, final AtomicBoolean cancelled) throws IOException {
-        long start = System.nanoTime();
         Sharpness result = new Sharpness();
         final int cell = result.cell = raw.height > 4500 ? 64 : 48;
         final int columns = result.columns = raw.width / cell, rows = result.rows = raw.height / cell;
@@ -94,8 +100,7 @@ public class RawAnalysis {
             }
         };
         // The calling thread does its share too.
-        result.cores = Math.min(4, Runtime.getRuntime().availableProcessors());
-        Thread[] helpers = new Thread[result.cores - 1];
+        Thread[] helpers = new Thread[Math.min(4, Runtime.getRuntime().availableProcessors()) - 1];
         for (int i = 0; i < helpers.length; i++) {
             helpers[i] = new Thread(work, "sharpness");
             helpers[i].start();
@@ -131,7 +136,6 @@ public class RawAnalysis {
             result.bestX = i % columns * cell + cell / 2;
             result.bestY = i / columns * cell + cell / 2;
         }
-        result.millis = (int) ((System.nanoTime() - start) / 1000000);
         return result;
     }
 
