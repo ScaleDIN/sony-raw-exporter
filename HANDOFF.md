@@ -2,7 +2,8 @@
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
 camera's own Wi-Fi, for editing in Lightroom. Current version: **1.9** (`build/RawExporter.apk`).
-`README.md` covers installing and using it.
+`README.md` covers installing and using it. Released as
+[v1.9](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.9); nothing is waiting to be built.
 
 ## Status
 
@@ -29,9 +30,18 @@ Devices: RX100 V, RX1R II, iPhone.
    `Unused button: code X / Y` for anything unrecognised; button codes are handled in `MainActivity`.
 3. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
    the **Receive** box must be set to **Text** (turn on Share Sheet first to unlock it), and it must be
-   **Save to Photo Album**, not **Save File**.
+   **Save to Photo Album**, not **Save File**. The release notes cover this until then.
+4. Ship 3 with any fixes from 1 and 2 as version 1.10 (`versionCode` 11).
 
 Ideas discussed, not requested: hide already downloaded photos, copy to a PC or NAS over home Wi-Fi.
+
+## Decisions made with the user
+
+- Fn selects; centre opens a photo and toggles 100%; Up cycles the overlays; Down goes to the grid.
+- A half-press returns to shooting from every screen, even during a transfer: shooting comes first.
+- Zooming in goes to the camera's focus point, else (sharpness view) the sharpest spot, else the middle.
+- The sharpness check has no overall score, as it can't compare different scenes fairly.
+- The user's own RAWs are private: never commit or upload them.
 
 ## Code map
 
@@ -69,7 +79,7 @@ The tools were in a temporary folder and may be gone. From `https://dl.google.co
 
 ## Test
 
-Server tests: see README (42 checks). The `java.net.unixdomain` option there works around a fault on this PC.
+Server tests: see README (43 checks). The `java.net.unixdomain` option there works around a fault on this PC.
 
 To see the phone page, add `--serve <folder> [DIR/FILE ...]` to that command, then open
 `http://localhost:8080`. It fills the folder with a made-up card; the extra names are "picked on the camera".
