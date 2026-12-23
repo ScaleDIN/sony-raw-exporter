@@ -4,7 +4,7 @@ Sony camera app that lets the user pick RAWs on the camera and save them to an i
 camera's own Wi-Fi, for editing in Lightroom. Current version: **1.11** (`build/RawExporter.apk`). 1.10 added the burst comparison; 1.11 makes it quicker,
 with a progress box and more telling percentages.
 `README.md` covers installing and using it. Latest release:
-[v1.9](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.9). 1.10 and 1.11 are not committed or released.
+[v1.11](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.11); nothing is waiting to be built.
 
 ## Status
 
