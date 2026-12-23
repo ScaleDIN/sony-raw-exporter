@@ -16,7 +16,7 @@ Devices: RX100 V, RX1R II, iPhone.
 | RX1R II | **Never installed.** Zoom decoding tested on a PC with one sample RAW |
 | Histogram and sharpness overlay | Work on the RX100 V; sharpness takes 1.4 s there on 4 cores (1.6) |
 | Half-press returns to shooting | Works on the RX100 V, in a second or two. It sends 517 to the app; the `pullingback_key` list Sony's playback registers is set too |
-| Focus point | Right on the RX100 V, portrait included. These models don't record the size of the focus frame (tag `0x2037`) |
+| Focus point | Right on the RX100 V, portrait included. The Flexible Spot size (S/M/L) was searched for in all of Sony's private data on five RX100 V test shots and not found; tag `0x2037` is absent. Deciphered `0x9402` byte `0x8c` was 1 for three of the Flexible Spot shots, 4 for the last one (probably Expanded) and 0 for Wide |
 | Uncompressed RAW | Decoding tested on a PC with a converted file, not one from a camera; phone page **untested** |
 | Android 2.3 cameras (`LegacyHotspot`) | **Untested**, neither camera should need it |
 | Large batches through the shortcut | **Untested** |
@@ -24,6 +24,7 @@ Devices: RX100 V, RX1R II, iPhone.
 ## Next steps
 
 1. Tune the sharpness limits if the user reports photos it gets wrong; high-ISO shots are untested.
+   On those five shots (ISO 125, f/1.8 to f/2.5) its results matched the 100% view.
 2. Get results from the RX1R II. If a button does nothing there, the grid's bottom line shows
    `Unused button: code X / Y` for anything unrecognised; button codes are handled in `MainActivity`.
 3. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
