@@ -136,8 +136,8 @@ public class RawImage implements Closeable {
             in.seek(start + first);
             in.readFully(data, 0, bytes);
             for (int at = 0; at + 32 <= bytes; at += 32) {
-                unpack(data, at, group, 0);
-                unpack(data, at + 16, group, 1);
+                unpack(data, at, group, 0, 2);
+                unpack(data, at + 16, group, 1, 2);
                 int x = first + at - left;
                 int from = Math.max(0, -x), to = Math.min(32, width - x);
                 for (int i = from; i < to; i++) out[o + x + i] = group[i];
@@ -145,13 +145,34 @@ public class RawImage implements Closeable {
         }
     }
 
+    /**
+     * The green values of whole rows from an even row on, 16 per 32 sensor pixels. In even rows green
+     * pixel i is at x = 2i + 1, in odd rows at 2i. Much quicker than readArea, as red and blue stay packed.
+     */
+    void readGreen(int top, int groups, int height, int[] out) throws IOException {
+        int bytes = groups * (raw.packed ? 32 : 64);
+        if (line.length < bytes) line = new byte[bytes];
+        byte[] data = line;
+        for (int y = 0; y < height; y++) {
+            in.seek(raw.offset + (top + y) * raw.rowBytes);
+            in.readFully(data, 0, bytes);
+            int o = y * groups * 16, odd = y & 1;
+            if (raw.packed) {
+                for (int at = odd == 0 ? 16 : 0; at < bytes; at += 32, o += 16) unpack(data, at, out, o, 1);
+            } else {
+                for (int at = odd == 0 ? 2 : 0; at < bytes; at += 4) out[o++] = data[at] & 0xFF | (data[at + 1] & 0xFF) << 8;
+            }
+        }
+    }
+
     /** One 16-byte block: the largest and smallest value, where they are, and 7-bit steps for the rest. */
-    private void unpack(byte[] data, int at, int[] out, int position) {
+    private void unpack(byte[] data, int at, int[] out, int position, int spacing) {
+        int[] curve = this.curve;
         int head = data[at] & 0xFF | (data[at + 1] & 0xFF) << 8 | (data[at + 2] & 0xFF) << 16 | data[at + 3] << 24;
         int max = head & 0x7FF, min = head >>> 11 & 0x7FF, maxAt = head >>> 22 & 15, minAt = head >>> 26 & 15;
         int shift = 0;
         while (shift < 4 && 0x80 << shift <= max - min) shift++;
-        for (int i = 0, bit = 30; i < 16; i++, position += 2) {
+        for (int i = 0, bit = 30; i < 16; i++, position += spacing) {
             int value;
             if (i == maxAt) value = max;
             else if (i == minAt) value = min;

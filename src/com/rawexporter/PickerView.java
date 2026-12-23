@@ -82,7 +82,8 @@ class PickerView extends View {
     };
     private int overlay = PLAIN;
     private AtomicBoolean checkCancelled = new AtomicBoolean();
-    private String checking; // path and overlay being worked on
+    private String checking; // overlay and path being worked on
+    private int direction = 1; // the way the user last moved through the photos
 
     private List<String> photos; // null while the card is being read
     private int current;
@@ -116,6 +117,7 @@ class PickerView extends View {
 
     void release() {
         stopPanning();
+        cancelCheck();
         dropLarge();
         thumbLoader.shutdownNow();
         largeLoader.shutdownNow();
@@ -130,7 +132,9 @@ class PickerView extends View {
         // Down from the second-last row should reach the last photo even if nothing is right below.
         if (rows != 0 && zoom == GRID && (target < 0 || (target >= photos.size() && current / COLUMNS == (photos.size() - 1) / COLUMNS)))
             target = current;
-        current = Math.max(0, Math.min(photos.size() - 1, target));
+        target = Math.max(0, Math.min(photos.size() - 1, target));
+        if (target != current) direction = target > current ? 1 : -1;
+        current = target;
         if (zoom != GRID) loadLarge();
         invalidate();
     }
@@ -204,8 +208,10 @@ class PickerView extends View {
             }
         }
         zoom = value;
-        if (zoom == GRID) dropLarge();
-        else loadLarge();
+        if (zoom == GRID) {
+            cancelCheck();
+            dropLarge();
+        } else loadLarge();
         invalidate();
     }
 
@@ -261,7 +267,6 @@ class PickerView extends View {
     }
 
     private void dropLarge() {
-        cancelCheck();
         if (zoomer != null) zoomer.close();
         zoomer = null;
         large = null;
@@ -345,31 +350,35 @@ class PickerView extends View {
         boolean raw = large.info.raw != null;
         if (overlay == HISTOGRAM) {
             if (!done.histogramDone) {
-                check(path, done);
+                check(path, large);
                 return "Reading histogram...";
             }
+            checkAhead();
             if (done.histogram == null) return "Histogram not available";
             drawHistogram(canvas, done.histogram, raw, area, unit);
             return null;
         }
         if (!raw) return "Sharpness needs a RAW file";
         if (!done.sharpnessDone) {
-            check(path, done);
+            check(path, large);
             return "Checking sharpness...";
         }
+        checkAhead();
         if (done.sharpness == null) return "Sharpness not available";
         drawSharpness(canvas, done.sharpness, area, unit);
+        String time = String.format(java.util.Locale.US, "%.1f s, %d core%s", done.sharpness.millis / 1000f, done.sharpness.cores, done.sharpness.cores == 1 ? "" : "s");
+        text(canvas, time, area.right - 8 * unit, area.bottom - 10 * unit, 15 * unit, Color.LTGRAY, Paint.Align.RIGHT);
         return done.sharpness.bestX < 0 ? "Nothing clearly sharp found" : null;
     }
 
-    private void check(final String path, final Checks done) {
+    /** Starts the current check for a photo unless it is done or running. The picture is only needed for a JPG. */
+    private void check(final String path, final Picture picture) {
         final int wanted = overlay;
         String task = wanted + path;
-        if (task.equals(checking)) return;
+        if (task.equals(checking) || isChecked(path, wanted)) return;
         cancelCheck();
         checking = task;
         final AtomicBoolean cancelled = checkCancelled = new AtomicBoolean();
-        final Picture picture = large;
         checkLoader.execute(new Runnable() {
             @Override
             public void run() {
@@ -377,9 +386,11 @@ class PickerView extends View {
                 RawAnalysis.Histogram histogram = null;
                 RawAnalysis.Sharpness sharpness = null;
                 try {
-                    if (wanted == SHARPNESS) sharpness = RawAnalysis.sharpness(picture.file, picture.info.raw, cancelled);
-                    else if (picture.info.raw != null) histogram = RawAnalysis.histogram(picture.file, picture.info.raw);
-                    else histogram = histogram(picture.bitmap);
+                    File file = catalog.resolve(path);
+                    PhotoInfo.Raw raw = file == null ? null : PhotoInfo.read(file).raw;
+                    if (raw != null && wanted == SHARPNESS) sharpness = RawAnalysis.sharpness(file, raw, cancelled);
+                    else if (raw != null) histogram = RawAnalysis.histogram(file, raw);
+                    else if (picture != null && wanted == HISTOGRAM) histogram = histogram(picture.bitmap);
                 } catch (IOException e) {
                     // shown as no result
                 } catch (OutOfMemoryError e) {
@@ -392,6 +403,8 @@ class PickerView extends View {
                     public void run() {
                         if (cancelled.get()) return;
                         checking = null;
+                        Checks done = checks.get(path);
+                        if (done == null) checks.put(path, done = new Checks());
                         if (wanted == SHARPNESS) {
                             done.sharpness = foundSharpness;
                             done.sharpnessDone = true;
@@ -404,6 +417,21 @@ class PickerView extends View {
                 });
             }
         });
+    }
+
+    private boolean isChecked(String path, int wanted) {
+        Checks done = checks.get(path);
+        return done != null && (wanted == SHARPNESS ? done.sharpnessDone : done.histogramDone);
+    }
+
+    /** Once the photo on screen is done, checks the one the user is likely to look at next. */
+    private void checkAhead() {
+        int next = current + direction;
+        if (checking == null && next >= 0 && next < photos.size() && isRaw(photos.get(next))) check(photos.get(next), null);
+    }
+
+    private static boolean isRaw(String path) {
+        return path.toUpperCase(java.util.Locale.US).endsWith(".ARW");
     }
 
     /** From the picture as shown, for photos without readable sensor data. */
@@ -551,6 +579,9 @@ class PickerView extends View {
         if (path.equals(largePath)) return;
         dropLarge();
         largePath = path;
+        // Don't wait for the picture; and keep a check that was already started ahead for this photo.
+        if (!(overlay + path).equals(checking)) cancelCheck();
+        if (overlay != PLAIN && isRaw(path)) check(path, null);
         largeLoader.execute(new Runnable() {
             @Override
             public void run() {

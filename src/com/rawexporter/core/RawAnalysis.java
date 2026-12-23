@@ -4,6 +4,8 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Exposure and focus checks on a RAW's sensor data. Both sample the picture, so they stay quick. */
 public class RawAnalysis {
@@ -22,6 +24,8 @@ public class RawAnalysis {
         public float[] values;
         /** Middle of the sharpest part, in sensor pixels; -1 if nothing is clearly sharp. */
         public int bestX = -1, bestY = -1;
+        /** How long the check took, and on how many processor cores. */
+        public int millis, cores;
     }
 
     public static Histogram histogram(File file, PhotoInfo.Raw raw) throws IOException {
@@ -58,24 +62,54 @@ public class RawAnalysis {
      * the same; across a blurred edge the steps share it, giving a third. Noise adds a known amount to
      * each, so it can be taken off. Reads 8 rows per row of cells. Returns null if cancelled.
      */
-    public static Sharpness sharpness(File file, PhotoInfo.Raw raw, AtomicBoolean cancelled) throws IOException {
+    public static Sharpness sharpness(final File file, final PhotoInfo.Raw raw, final AtomicBoolean cancelled) throws IOException {
+        long start = System.nanoTime();
         Sharpness result = new Sharpness();
-        int cell = result.cell = raw.height > 4500 ? 64 : 48;
-        int columns = result.columns = raw.width / cell, rows = result.rows = raw.height / cell;
-        int cells = columns * rows, width = columns * cell;
-        float[] fine = new float[cells], small = new float[cells], large = new float[cells], level = new float[cells];
-        int[] v = new int[8 * width];
-        RawImage image = new RawImage(file, raw);
-        try {
-            for (int row = 0; row < rows; row++) {
-                if (cancelled.get()) return null;
-                image.readArea(0, row * cell + (cell / 2 - 4 & ~1), width, 8, v);
-                for (int column = 0; column < columns; column++)
-                    measure(v, width, column * cell, cell, row * columns + column, fine, small, large, level);
+        final int cell = result.cell = raw.height > 4500 ? 64 : 48;
+        final int columns = result.columns = raw.width / cell, rows = result.rows = raw.height / cell;
+        int cells = columns * rows;
+        final float[] fine = new float[cells], small = new float[cells], large = new float[cells], level = new float[cells];
+        final AtomicInteger nextRow = new AtomicInteger();
+        final AtomicReference<IOException> failure = new AtomicReference<IOException>();
+        Runnable work = new Runnable() {
+            @Override
+            public void run() {
+                int groups = (columns * cell + 31) / 32, stride = groups * 16;
+                int[] v = new int[8 * stride];
+                try {
+                    RawImage image = new RawImage(file, raw);
+                    try {
+                        int row;
+                        while (!cancelled.get() && (row = nextRow.getAndIncrement()) < rows) {
+                            image.readGreen(row * cell + (cell / 2 - 4 & ~1), groups, 8, v);
+                            for (int column = 0; column < columns; column++)
+                                measure(v, stride, column * cell / 2, cell / 2, row * columns + column, fine, small, large, level);
+                        }
+                    } finally {
+                        image.close();
+                    }
+                } catch (IOException e) {
+                    failure.set(e);
+                }
             }
-        } finally {
-            image.close();
+        };
+        // The calling thread does its share too.
+        result.cores = Math.min(4, Runtime.getRuntime().availableProcessors());
+        Thread[] helpers = new Thread[result.cores - 1];
+        for (int i = 0; i < helpers.length; i++) {
+            helpers[i] = new Thread(work, "sharpness");
+            helpers[i].start();
         }
+        work.run();
+        for (Thread helper : helpers) {
+            try {
+                helper.join();
+            } catch (InterruptedException e) {
+                cancelled.set(true); // the app is closing
+            }
+        }
+        if (failure.get() != null) throw failure.get();
+        if (cancelled.get()) return null;
 
         float[] noise = noise(fine, level);
         float[] score = new float[cells];
@@ -97,6 +131,7 @@ public class RawAnalysis {
             result.bestX = i % columns * cell + cell / 2;
             result.bestY = i / columns * cell + cell / 2;
         }
+        result.millis = (int) ((System.nanoTime() - start) / 1000000);
         return result;
     }
 
@@ -113,37 +148,49 @@ public class RawAnalysis {
         return sum;
     }
 
-    /** Variances for one cell; every one of them is the noise variance times 1, 6, 2 on a flat area. */
-    private static void measure(int[] v, int width, int left, int cell, int i,
+    /**
+     * Variances for one cell; every one of them is the noise variance times 1, 6, 2 on a flat area.
+     * Works on green values as laid out by readGreen: two sensor pixels are one step along a row.
+     */
+    private static void measure(int[] v, int stride, int left, int width, int i,
                                 float[] fine, float[] small, float[] large, float[] level) {
-        float fineSum = 0, smallH = 0, largeH = 0, smallV = 0, largeV = 0, levelSum = 0;
-        int fineCount = 0, countH = 0, countV = 0;
-        for (int y = 0; y < 8; y++) {
-            int start = y * width + left;
-            for (int x = y & 1 ^ 1; x < cell; x += 2) { // green pixels
-                int at = start + x, own = v[at];
-                if (y > 0 && y < 7 && x > 0 && x < cell - 1) {
-                    float d = 4 * own - v[at - width - 1] - v[at - width + 1] - v[at + width - 1] - v[at + width + 1];
-                    fineSum += d * d;
-                    levelSum += own;
-                    fineCount++;
-                }
-                if (x < cell - 6) {
-                    int a = v[at + 2], b = v[at + 4], c = v[at + 6];
-                    smallH += square(a - own) + square(b - a) + square(c - b);
-                    largeH += square(c - own);
-                    countH++;
-                }
-                if (y < 2) {
-                    int a = v[at + 2 * width], b = v[at + 4 * width], c = v[at + 6 * width];
-                    smallV += square(a - own) + square(b - a) + square(c - b);
-                    largeV += square(c - own);
-                    countV++;
-                }
+        float fineSum = 0, smallH = 0, largeH = 0, smallV = 0, largeV = 0;
+        int levelSum = 0;
+        for (int y = 1; y < 7; y++) {
+            int at = y * stride + left + 1, end = at + width - 2, shift = y & 1; // diagonal neighbours: i - shift, + 1
+            for (; at < end; at++) {
+                int own = v[at], up = at - stride - shift, down = at + stride - shift;
+                float d = 4 * own - v[up] - v[up + 1] - v[down] - v[down + 1];
+                fineSum += d * d;
+                levelSum += own;
             }
         }
+        for (int y = 0; y < 8; y++) {
+            int at = y * stride + left, end = at + width - 3;
+            int p = v[at], q = v[at + 1], r = v[at + 2];
+            float pq = square(q - p), qr = square(r - q);
+            for (; at < end; at++) {
+                int s = v[at + 3];
+                float rs = square(s - r), whole = s - p;
+                smallH += pq + qr + rs;
+                largeH += whole * whole;
+                p = q;
+                q = r;
+                r = s;
+                pq = qr;
+                qr = rs;
+            }
+        }
+        for (int at = left; at < left + width; at++) {
+            for (int base = at; base <= at + stride; base += stride) {
+                int own = v[base], a = v[base + 2 * stride], b = v[base + 4 * stride], c = v[base + 6 * stride];
+                smallV += square(a - own) + square(b - a) + square(c - b);
+                largeV += square(c - own);
+            }
+        }
+        int fineCount = 6 * (width - 2), countH = 8 * (width - 3), countV = 2 * width;
         fine[i] = fineSum / fineCount / 20;
-        level[i] = levelSum / fineCount - BLACK;
+        level[i] = (float) levelSum / fineCount - BLACK;
         small[i] = smallH / countH / 2 + smallV / countV / 2;
         large[i] = largeH / countH / 2 + largeV / countV / 2;
     }
