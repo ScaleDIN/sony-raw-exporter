@@ -5,7 +5,7 @@ including original `.ARW` files, to any phone browser. It is read-only: it canno
 photos. Aimed at the RX100 V (DSC-RX100M5) and RX1R II (DSC-RX1RM2).
 
 **Status:** works on an RX100 V with an iPhone, including saving to Photos. Not yet tried on an RX1R II.
-The histogram works there too; the focus point display (1.7) is tested on a PC only. See HANDOFF.md for details.
+The histogram works there too; the focus point (1.7) and half-press exit (1.8) are tested on a PC only. See HANDOFF.md for details.
 
 ## Install
 
@@ -25,10 +25,10 @@ Installing unofficial apps is at your own risk. Back up the card and charge the 
    next photo.
    In the whole-photo view, Up cycles through two checks made on the RAW data itself:
    - **Histogram** of red, green and blue, with the percentage of each that is clipped beyond recovery.
-   - **Sharpness**: sharp areas in orange, the sharpest spot framed in white, and the camera's own focus
-     point in green corners. It can miss fine low-contrast detail or, now and then, mark a stray spot. A
+   - **Sharpness**: sharp areas in orange, the sharpest spot framed in white. It can miss fine low-contrast detail or, now and then, mark a stray spot. A
      smooth surface at the focus point has no detail to judge, so it won't count as sharp.
 
+   Green corners mark the camera's own focus point, here and in the phone page's preview.
    Zooming in from the whole photo goes to the focus point. If the camera didn't record one, it goes to the
    sharpest spot when the sharpness view is on, or else to the middle.
 2. Press **MENU**. Scan the first QR code with the phone's camera to join the Wi-Fi, then the second to
@@ -40,7 +40,9 @@ Installing unofficial apps is at your own risk. Back up the card and charge the 
    - **Download**: one photo downloads as is; several arrive as one zip (4 GB at most).
 4. You can also browse from the phone: choose a folder, tap a picture to view it, swipe for the next or
    previous one, and double-tap for 100% (one photo pixel per screen pixel).
-5. Press Delete on the camera to exit. This also turns the hotspot off. MENU goes back to picking.
+5. Press Delete to exit, or half-press the shutter while picking photos to go back to shooting. Either turns
+   the hotspot off. On the QR code screen the shutter does nothing, so it can't interrupt a transfer; MENU goes
+   back to picking.
 
 Anyone with the Wi-Fi password can see the photos while the app is open. Auto power-off is disabled
 until you exit.

@@ -174,6 +174,8 @@ public class ServerTest {
         HttpResponse<byte[]> photo = get("/photo/100MSDCF/DSC00001.ARW");
         check("photo route is typed as an image, same bytes", Arrays.equals(photo.body(), arw)
             && photo.headers().firstValue("content-type").get().equals("image/x-sony-arw"));
+        check("no focus point", new String(get("/focus/100MSDCF/DSC00001.ARW").body()).equals("null")
+            && get("/focus/100MSDCF/DSC99999.ARW").statusCode() == 404);
         check("damaged ARW has no thumbnail", get("/thumb/100MSDCF/DSC00002.ARW").statusCode() == 404);
 
         HttpResponse<byte[]> zip = get("/zip?f=100MSDCF/DSC00001.ARW&f=100MSDCF/DSC00001.JPG&f=101MSDCF/DSC00001.ARW");

@@ -35,6 +35,7 @@ import java.util.zip.ZipOutputStream;
  *   /api/files?dir=101MSDCF        [{"path", "name", "size", "time"}, ...]
  *   /api/picked                    the same, for the photos picked on the camera
  *   /thumb/DIR/FILE  /preview/DIR/FILE   embedded JPEGs
+ *   /focus/DIR/FILE                where the camera focused, or null
  *   /raw/DIR/FILE                  where the sensor data is, for the 100% view
  *   /file/DIR/FILE                 the original, as a download (resumable)
  *   /photo/DIR/FILE                the same, labelled as an image so iOS Shortcuts can save it to Photos
@@ -184,6 +185,10 @@ public class PhotoServer {
             original(path.substring(6), "application/octet-stream", headers, out);
         } else if (path.startsWith("/photo/")) {
             original(path.substring(7), "image/x-sony-arw", headers, out);
+        } else if (path.startsWith("/focus/")) {
+            File file = catalog.resolve(path.substring(7));
+            if (file == null) out.error("404 Not Found", "No such photo");
+            else out.bytes("application/json", PhotoInfo.read(file).focusJson().getBytes("UTF-8"));
         } else if (path.startsWith("/raw/")) {
             File file = catalog.resolve(path.substring(5));
             String json = file == null ? null : PhotoInfo.read(file).rawJson();

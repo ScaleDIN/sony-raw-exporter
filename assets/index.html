@@ -31,6 +31,7 @@ footer button,footer .button{flex:1}
 dialog{width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#000;color:#eee}
 dialog[open]{display:flex;flex-direction:column}
 #large{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#focus{position:absolute;width:52px;height:52px;margin:-26px 0 0 -26px;pointer-events:none;fill:none;stroke:#30f060;stroke-width:3}
 #pan{flex:1;min-height:0;overflow:auto;touch-action:pan-x pan-y;overscroll-behavior:contain}
 #plane{position:relative;overflow:hidden;margin:auto}
 #sensor{position:absolute;top:0;left:0;transform-origin:0 0}
@@ -66,6 +67,7 @@ dialog[open]{display:flex;flex-direction:column}
 </footer>
 <dialog id="viewer">
   <img id="large" alt="">
+  <svg id="focus" viewBox="0 0 52 52" aria-label="Focus point" hidden><path d="M2 16V2H16M36 2H50V16M50 36V50H36M16 50H2V36"/></svg>
   <div id="pan" hidden><div id="plane"><div id="sensor"></div></div></div>
   <div id="hint" role="status"></div>
   <div class="bar"><button id="close">Close</button><button id="pick"></button><a id="single" class="button">Download</a></div>
@@ -200,6 +202,31 @@ function openViewer(file) {
   label();
   hint();
   if (!$('viewer').open) $('viewer').showModal();
+  placeFocus();
+  const mine = view;
+  get('/focus/' + path).then(point => {
+    mine.focus = point;
+    if (view === mine) placeFocus();
+  }).catch(() => {}); // only an extra: the photo is still there
+}
+
+/** Where the photo is on screen: centred inside its box. */
+function fitted() {
+  const image = $('large'), box = image.getBoundingClientRect();
+  const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+  const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+  return {left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height};
+}
+
+/** Puts the green corners where the camera focused. */
+function placeFocus() {
+  const point = view.focus, image = $('large');
+  const show = point && !zoom && image.complete && image.naturalWidth > 0;
+  $('focus').toggleAttribute('hidden', !show);
+  if (!show) return;
+  const area = fitted();
+  $('focus').style.left = area.left + point.x * area.width + 'px';
+  $('focus').style.top = area.top + point.y * area.height + 'px';
 }
 
 /** Moves to the next (1) or previous (-1) photo. */
@@ -210,6 +237,7 @@ function step(by) {
 
 // Fetch the next photo's preview early, so swiping feels instant.
 $('large').onload = () => {
+  placeFocus();
   const next = view.list[view.index + 1];
   if (next) new Image().src = '/preview/' + next.path;
 };
@@ -233,11 +261,10 @@ async function zoomIn(e) {
   const image = $('large');
   if (!image.naturalWidth) return;
   // Where in the picture was the tap? The image is centred inside its box.
-  const box = image.getBoundingClientRect();
-  const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+  const area = fitted();
   const clamp = v => Math.max(0, Math.min(1, v));
-  const u = clamp((e.clientX - box.left - box.width / 2) / (image.naturalWidth * scale) + .5);
-  const v = clamp((e.clientY - box.top - box.height / 2) / (image.naturalHeight * scale) + .5);
+  const u = clamp((e.clientX - area.left) / area.width);
+  const v = clamp((e.clientY - area.top) / area.height);
 
   const mine = zoom = {strips: new Map(), stop: new AbortController()};
   hint('Loading…');
@@ -271,6 +298,7 @@ async function zoomIn(e) {
   $('sensor').replaceChildren(under);
 
   image.hidden = true;
+  placeFocus();
   const pan = $('pan');
   pan.hidden = false;
   pan.scrollLeft = u * $('plane').offsetWidth - pan.clientWidth / 2;
@@ -294,6 +322,7 @@ function zoomOut() {
   $('sensor').replaceChildren();
   $('pan').hidden = true;
   $('large').hidden = false;
+  placeFocus();
 }
 
 /** Range of sensor rows on screen. */
@@ -463,6 +492,7 @@ async function decodeStrip(z, index) {
 }
 
 onDoubleTap($('large'), zoomIn);
+window.addEventListener('resize', () => { if ($('viewer').open) placeFocus(); });
 
 let touch = null;
 $('large').addEventListener('touchstart', e => { touch = e.touches.length === 1 ? e.touches[0] : null; }, {passive: true});

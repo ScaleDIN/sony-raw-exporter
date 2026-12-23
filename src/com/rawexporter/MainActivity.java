@@ -30,6 +30,7 @@ public class MainActivity extends Activity implements Hotspot.Listener {
 
     // Sony button scan codes (ScalarInput.ISV_*)
     private static final int KEY_UP = 103, KEY_DOWN = 108, KEY_LEFT = 105, KEY_RIGHT = 106, KEY_ENTER = 232;
+    private static final int KEY_HALF_PRESS = 516, KEY_HALF_PRESS_2 = 517, KEY_SHUTTER = 518;
     private static final int KEY_FN = 520, KEY_PLAY = 207;
     private static final int KEY_MENU = 514, KEY_SK1 = 229, KEY_DELETE = 595, KEY_SK2 = 513;
     private static final int ZOOM_TELE = 610, ZOOM_WIDE = 611, RING_CLOCKWISE = 648, RING_BACK = 649;
@@ -57,7 +58,6 @@ public class MainActivity extends Activity implements Hotspot.Listener {
     @Override
     protected void onResume() {
         super.onResume();
-        notifyCameraOs();
         setFullColour(true);
         setAutoPowerOff(false);
         failed = false;
@@ -93,6 +93,7 @@ public class MainActivity extends Activity implements Hotspot.Listener {
 
     private void showScreen(boolean sharing) {
         this.sharing = sharing;
+        notifyCameraOs(!sharing);
         setContentView(sharing ? share : picker);
     }
 
@@ -176,6 +177,11 @@ public class MainActivity extends Activity implements Hotspot.Listener {
         picker.showNote(null);
         if (code == KEY_MENU || code == KEY_SK1 || code == KEY_DELETE || code == KEY_SK2)
             return true; // handled on release, so the camera menu doesn't see half a press
+        if (code == KEY_HALF_PRESS || code == KEY_HALF_PRESS_2 || code == KEY_SHUTTER) {
+            // In case the camera leaves this to the app
+            if (!sharing) finish();
+            return true;
+        }
         if (sharing) {
             if (code == KEY_LEFT) showStep(0);
             else if (code == KEY_RIGHT) showStep(1);
@@ -231,7 +237,7 @@ public class MainActivity extends Activity implements Hotspot.Listener {
                 showScreen(!sharing);
                 return true;
             case KEY_UP: case KEY_DOWN: case KEY_LEFT: case KEY_RIGHT: case KEY_ENTER:
-            case KEY_FN: case KEY_PLAY:
+            case KEY_FN: case KEY_PLAY: case KEY_HALF_PRESS: case KEY_HALF_PRESS_2: case KEY_SHUTTER:
             case ZOOM_TELE: case ZOOM_WIDE: case RING_CLOCKWISE: case RING_BACK:
                 return true;
             default:
@@ -252,11 +258,19 @@ public class MainActivity extends Activity implements Hotspot.Listener {
         }
     }
 
-    /** Tells Sony's app manager which app is in front (as in OpenMemories' PMCADemo). */
-    private void notifyCameraOs() {
+    /**
+     * Tells the camera which app is in front, and which buttons should take the user back to shooting:
+     * the same ones as in Sony's playback. None while sending, so a bump can't cut off a transfer.
+     */
+    private void notifyCameraOs(boolean backToShooting) {
         Intent intent = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
         intent.putExtra("package_name", getPackageName());
         intent.putExtra("class_name", getClass().getName());
+        intent.putExtra("large_category", "CATEGORY_PB");
+        intent.putExtra("small_category", "STILL");
+        intent.putExtra("pullingback_key", backToShooting
+            ? new String[] {"KEY_S1_1", "KEY_S1_2", "KEY_S2", "KEY_MOVREC", "KEY_MODE_DIAL"} : new String[0]);
+        intent.putExtra("resume_key", new String[0]);
         sendBroadcast(intent);
     }
 

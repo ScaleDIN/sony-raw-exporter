@@ -302,7 +302,7 @@ class PickerView extends View {
         String summary = picked.isEmpty() ? "Pick photos to send" : picked.size() + " selected, " + (total + 500000) / 1000000 + " MB";
         text(canvas, summary, 10 * unit, 27 * unit, 22 * unit, picked.isEmpty() ? Color.WHITE : ORANGE, Paint.Align.LEFT);
         text(canvas, (current + 1) + "/" + photos.size(), width - 10 * unit, 27 * unit, 22 * unit, Color.WHITE, Paint.Align.RIGHT);
-        String help = zoom == GRID ? "Fn: select    Centre: view    MENU: send    Delete: exit"
+        String help = zoom == GRID ? "Fn: select    Centre: view    MENU: send    Half-press: exit"
             : zoom == FIT ? "Fn: select    Centre: 100%    Up: histogram, sharpness    Down: grid"
             : "Fn: select    Centre: whole photo    Arrows: move    Wheel: next";
         text(canvas, note != null ? note : help,
@@ -346,11 +346,12 @@ class PickerView extends View {
             draw(canvas, picture, area);
             if (overlay != PLAIN && large != null && large.bitmap != null) {
                 String status = drawOverlay(canvas, path, area, unit);
+                drawFocus(canvas, area, unit);
                 if (status != null) {
                     fill(canvas, new RectF(area.centerX() - 165 * unit, area.bottom - 34 * unit, area.centerX() + 165 * unit, area.bottom - 6 * unit), 0xB0000000);
                     text(canvas, status, area.centerX(), area.bottom - 14 * unit, 19 * unit, Color.WHITE, Paint.Align.CENTER);
                 }
-            }
+            } else if (large != null && large.bitmap != null) drawFocus(canvas, area, unit);
         }
         text(canvas, name, area.centerX(), area.top - 11 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
         if (picked.containsKey(path)) tick(canvas, area.right - 58 * unit, area.top + 10 * unit, 48 * unit);
@@ -371,19 +372,14 @@ class PickerView extends View {
             drawHistogram(canvas, done.histogram, raw, area, unit);
             return null;
         }
-        if (!raw) {
-            drawFocus(canvas, area, unit);
-            return "Sharpness needs a RAW file";
-        }
+        if (!raw) return "Sharpness needs a RAW file";
         if (!done.sharpnessDone) {
             check(path, large);
-            drawFocus(canvas, area, unit);
             return "Checking sharpness...";
         }
         checkAhead();
         if (done.sharpness == null) return "Sharpness not available";
         drawSharpness(canvas, done.sharpness, area, unit);
-        drawFocus(canvas, area, unit);
         PhotoInfo.Focus focus = large.info.focus;
         if (focus != null) {
             boolean sharp = done.sharpness.sharpNear(focus.x * large.fullWidth, focus.y * large.fullHeight, large.fullWidth / 36);

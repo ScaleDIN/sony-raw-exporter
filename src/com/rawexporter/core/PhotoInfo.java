@@ -147,6 +147,15 @@ public class PhotoInfo {
         if (!centre || spot) focus = new Focus((double) x / width, (double) y / height);
     }
 
+    /** The focus point as a fraction of the photo the right way up, for the web page; "null" without one. */
+    String focusJson() {
+        if (focus == null) return "null";
+        double x = focus.x, y = focus.y;
+        double upX = orientation == 6 ? 1 - y : orientation == 8 ? y : orientation == 3 ? 1 - x : x;
+        double upY = orientation == 6 ? x : orientation == 8 ? 1 - x : orientation == 3 ? 1 - y : y;
+        return "{\"x\":" + upX + ",\"y\":" + upY + "}";
+    }
+
     /** Undoes Sony's byte scrambling, which cubes each value modulo 249. */
     private static int unscramble(int value) {
         for (int i = 0; i < 249; i++) if (i * i * i % 249 == value) return i;
