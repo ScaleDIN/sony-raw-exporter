@@ -4,6 +4,7 @@ import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.util.Date;
 
 /**
  * Finds what the phone needs inside a photo without reading all of it. ARW is TIFF-based: IFD0 has
@@ -75,6 +76,7 @@ public class PhotoInfo {
         long width, height, compression, strip, stripBytes, subIfd, exif, orientation;
         long jpegStart, jpegLength, pixelsX, pixelsY, makerNote;
         final long[] focus = new long[4]; // image width and height, focus x and y
+        long iso, releaseMode, time;
         int focusMode = -1, focusArea = -1;
         final long[] curve = new long[4];
         boolean rggb;
@@ -91,17 +93,22 @@ public class PhotoInfo {
     /** Null if the camera didn't record it, or was focused by hand. */
     public Focus focus;
     public boolean manualFocus;
+    /** When it was taken, in milliseconds but only to the second; 0 if unknown. */
+    public long time;
+    /** One of a series with different settings: exposure, white balance or dynamic range. */
+    public boolean bracket;
+    int iso;
 
-    private final RandomAccessFile in;
+    private final HeaderReader in;
     private boolean little;
 
-    private PhotoInfo(RandomAccessFile in) {
+    private PhotoInfo(HeaderReader in) {
         this.in = in;
     }
 
     /** Fields stay null if the file is damaged or of an unknown kind. */
     public static PhotoInfo read(File file) throws IOException {
-        RandomAccessFile in = new RandomAccessFile(file, "r");
+        HeaderReader in = new HeaderReader(file);
         PhotoInfo info = new PhotoInfo(in);
         try {
             info.parse();
@@ -130,6 +137,8 @@ public class PhotoInfo {
         if (preview == null) preview = thumbnail;
         Ifd exif = main.exif == 0 ? new Ifd() : ifd(base, main.exif);
         if (main.subIfd != 0) raw = sensorData(ifd(base, main.subIfd), exif);
+        time = exif.time;
+        iso = (int) exif.iso;
         if (exif.makerNote != 0) findFocus(base, exif.makerNote);
     }
 
@@ -138,6 +147,7 @@ public class PhotoInfo {
         in.seek(base + offset);
         boolean named = in.readInt() == 0x534F4E59; // JPGs put "SONY DSC" and padding in front
         Ifd note = ifd(base, named ? offset + 12 : offset);
+        bracket = note.releaseMode == 5 || note.releaseMode == 6 || note.releaseMode == 8;
         manualFocus = note.focusMode == 0;
         long width = note.focus[0], height = note.focus[1], x = note.focus[2], y = note.focus[3];
         if (manualFocus || width == 0 || height == 0 || x == 0 && y == 0 || x >= width || y >= height) return;
@@ -203,6 +213,16 @@ public class PhotoInfo {
                 case 0x0201: ifd.jpegStart = value; break;
                 case 0x0202: ifd.jpegLength = value; break;
                 case 0x8769: ifd.exif = value; break;
+                case 0x8827: ifd.iso = value; break;
+                case 0xB049: ifd.releaseMode = value; break;
+                case 0x9003: // "2026:12:23 09:41:28"
+                    if (type != 2 || items != 20) break;
+                    in.seek(entry + 8);
+                    in.seek(base + u32());
+                    byte[] text = new byte[19];
+                    in.readFully(text);
+                    ifd.time = time(new String(text, "US-ASCII"));
+                    break;
                 case 0x927C: ifd.makerNote = value; break;
                 case 0xA002: ifd.pixelsX = value; break;
                 case 0xA003: ifd.pixelsY = value; break;
@@ -235,6 +255,18 @@ public class PhotoInfo {
         in.seek(base + offset + 2 + 12L * count);
         ifd.next = u32();
         return ifd;
+    }
+
+    @SuppressWarnings("deprecation") // much quicker than SimpleDateFormat, and only differences matter
+    private static long time(String text) {
+        int[] parts = new int[6];
+        try {
+            for (int i = 0; i < 6; i++) parts[i] = Integer.parseInt(text.substring(i == 0 ? 0 : 3 * i + 2, 3 * i + 4));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+        if (parts[1] == 0) return 0; // the clock was never set
+        return Date.UTC(parts[0] - 1900, parts[1] - 1, parts[2], parts[3], parts[4], parts[5]);
     }
 
     private Jpeg jpeg(long base, Ifd ifd) throws IOException {

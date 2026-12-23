@@ -10,12 +10,15 @@ import android.graphics.RectF;
 import android.os.Handler;
 import android.view.View;
 
+import com.rawexporter.core.Burst;
 import com.rawexporter.core.Catalog;
 import com.rawexporter.core.PhotoInfo;
 import com.rawexporter.core.RawAnalysis;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -85,7 +88,17 @@ class PickerView extends View {
     private String checking; // overlay and path being worked on
     private int direction = 1; // the way the user last moved through the photos
 
-    private List<String> photos; // null while the card is being read
+    /** Told when photos get picked other than by toggle. */
+    Runnable onPicked;
+
+    private List<String> photos; // null while the card is being read; only the burst's while comparing one
+    private List<String> allPhotos; // null unless comparing a burst
+    private final Map<String, Integer> scores = new HashMap<String, Integer>(); // of the burst, in percent
+    private String burstStatus;
+    private String progress; // of finding or comparing a burst; null when idle
+    private float progressDone; // 0 to 1
+    private boolean moved; // since the burst was opened
+    private AtomicBoolean burstCancelled = new AtomicBoolean();
     private int current;
     private int zoom = GRID;
     private double centreX = 0.5, centreY = 0.5; // as a fraction of the stored photo; kept between photos
@@ -119,6 +132,7 @@ class PickerView extends View {
     void release() {
         stopPanning();
         cancelCheck();
+        burstCancelled.set(true);
         dropLarge();
         thumbLoader.shutdownNow();
         largeLoader.shutdownNow();
@@ -134,6 +148,11 @@ class PickerView extends View {
         if (rows != 0 && zoom == GRID && (target < 0 || (target >= photos.size() && current / COLUMNS == (photos.size() - 1) / COLUMNS)))
             target = current;
         target = Math.max(0, Math.min(photos.size() - 1, target));
+        moved = true;
+        if (allPhotos == null) { // it was still looking for one
+            burstCancelled.set(true);
+            progress = null;
+        }
         if (zoomer != null) aiming = false;
         if (target != current) direction = target > current ? 1 : -1;
         current = target;
@@ -144,11 +163,144 @@ class PickerView extends View {
     void toggle() {
         if (photos == null || photos.isEmpty()) return;
         String path = photos.get(current);
-        if (picked.remove(path) == null) {
-            File file = catalog.resolve(path);
-            if (file != null) picked.put(path, file.length());
+        if (picked.remove(path) == null) pick(path);
+        invalidate();
+    }
+
+    private void pick(String path) {
+        File file = catalog.resolve(path);
+        if (file != null) picked.put(path, file.length());
+    }
+
+    boolean isBurst() {
+        return allPhotos != null;
+    }
+
+    /**
+     * Shows only the current photo's burst, compares its frames, sorts the sharpest first and picks that one.
+     * If there is no burst, opens the photo if asked to.
+     */
+    void openBurst(final boolean orPhoto) {
+        if (photos == null || photos.isEmpty() || allPhotos != null) return;
+        burstCancelled.set(true);
+        final AtomicBoolean cancelled = burstCancelled = new AtomicBoolean();
+        final List<String> shots = photos;
+        final int index = current;
+        progress = "Looking for the burst...";
+        progressDone = 0;
+        invalidate();
+        checkLoader.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (cancelled.get()) return;
+                final List<Burst.Frame> frames = Burst.find(catalog, shots, index, cancelled);
+                final List<String> found = paths(frames);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (cancelled.get()) return;
+                        progress = null;
+                        invalidate();
+                        if (found.size() > 1) enterBurst(found, shots.get(index));
+                        else if (orPhoto && zoom == GRID) open();
+                    }
+                });
+                if (frames.size() < 2) return;
+                Burst burst = new Burst(frames);
+                for (int i = 0; i < frames.size() && !cancelled.get(); i++) {
+                    burst.measure(frames.get(i), cancelled);
+                    final int done = i + 1;
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (cancelled.get()) return;
+                            showProgress(done, frames.size());
+                            invalidate();
+                        }
+                    });
+                }
+                if (cancelled.get()) return;
+                final boolean ranked = burst.rank();
+                final List<String> sorted = paths(frames);
+                final Map<String, Integer> percents = new HashMap<String, Integer>();
+                for (Burst.Frame frame : frames) if (frame.percent >= 0) percents.put(frame.path, frame.percent);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!cancelled.get()) showRanking(ranked, sorted, percents);
+                    }
+                });
+            }
+        });
+    }
+
+    private static List<String> paths(List<Burst.Frame> frames) {
+        List<String> paths = new ArrayList<String>();
+        for (Burst.Frame frame : frames) paths.add(frame.path);
+        return paths;
+    }
+
+    private void enterBurst(List<String> found, String path) {
+        allPhotos = photos;
+        scores.clear();
+        burstStatus = "Burst";
+        showProgress(0, found.size());
+        moved = false;
+        swapPhotos(found, path);
+        setZoom(GRID);
+    }
+
+    private void showProgress(int done, int all) {
+        progress = "Comparing shots: " + done + " of " + all;
+        progressDone = (float) done / all;
+    }
+
+    private void showRanking(boolean ranked, List<String> sorted, Map<String, Integer> percents) {
+        progress = null;
+        if (!ranked) {
+            burstStatus = "Too little detail to compare";
+            invalidate();
+            return;
+        }
+        burstStatus = "Burst: sharpest first";
+        scores.putAll(percents);
+        boolean stay = moved || zoom != GRID; // don't take away the photo the user is looking at
+        swapPhotos(sorted, stay ? photos.get(current) : sorted.get(0));
+        boolean any = false;
+        for (String path : sorted) any |= picked.containsKey(path);
+        if (!any) {
+            pick(sorted.get(0));
+            if (onPicked != null) onPicked.run();
         }
         invalidate();
+    }
+
+    void leaveBurst() {
+        if (allPhotos == null) return;
+        burstCancelled.set(true);
+        progress = null;
+        List<String> all = allPhotos;
+        allPhotos = null;
+        swapPhotos(all, photos.get(current));
+        setZoom(GRID);
+    }
+
+    private void swapPhotos(List<String> list, String path) {
+        photos = list;
+        current = Math.max(0, list.indexOf(path));
+        firstShown = current / COLUMNS * COLUMNS;
+        lastShown = Integer.MAX_VALUE;
+    }
+
+    /** Whether a photo looks like part of a burst, as far as its neighbours have been read. */
+    private boolean seemsBurst(int index) {
+        Picture own = thumbs.get(photos.get(index));
+        if (own == null) return false;
+        for (int i = index - 1; i <= index + 1; i += 2) {
+            Picture next = i < 0 || i >= photos.size() ? null : thumbs.get(photos.get(i));
+            if (next != null && Burst.together(own.info, next.info)) return true;
+        }
+        return false;
     }
 
     boolean isMagnified() {
@@ -162,7 +314,8 @@ class PickerView extends View {
 
     /** 100%, 50%, 25%, whole photo, grid. */
     void zoomOut() {
-        setZoom(zoom == 1 ? 2 : zoom == 2 ? 4 : zoom == 4 ? FIT : GRID);
+        if (zoom == GRID) leaveBurst();
+        else setZoom(zoom == 1 ? 2 : zoom == 2 ? 4 : zoom == 4 ? FIT : GRID);
     }
 
     /** Centre button: grid to whole photo, then back and forth between that and 100%. */
@@ -174,9 +327,10 @@ class PickerView extends View {
         setZoom(GRID);
     }
 
-    /** Plain, histogram, sharpness. */
+    /** Plain, histogram, sharpness, then the burst if the photo is part of one. */
     void nextOverlay() {
         if (zoom != FIT) return;
+        if (overlay == SHARPNESS) openBurst(false);
         overlay = (overlay + 1) % 3;
         cancelCheck();
         invalidate();
@@ -296,14 +450,19 @@ class PickerView extends View {
         }
         if (zoom == GRID) drawGrid(canvas, area(), unit);
         else drawSingle(canvas, area(), unit);
+        if (progress != null) drawProgress(canvas, area(), unit);
 
         long total = 0;
         for (long size : picked.values()) total += size;
         String summary = picked.isEmpty() ? "Pick photos to send" : picked.size() + " selected, " + (total + 500000) / 1000000 + " MB";
         text(canvas, summary, 10 * unit, 27 * unit, 22 * unit, picked.isEmpty() ? Color.WHITE : ORANGE, Paint.Align.LEFT);
         text(canvas, (current + 1) + "/" + photos.size(), width - 10 * unit, 27 * unit, 22 * unit, Color.WHITE, Paint.Align.RIGHT);
-        String help = zoom == GRID ? "Fn: select    Centre: view    MENU: send    Half-press: exit"
-            : zoom == FIT ? "Fn: select    Centre: 100%    Up: histogram, sharpness    Down: grid"
+        if (allPhotos != null && zoom == GRID)
+            text(canvas, burstStatus, width / 2f + 20 * unit, 27 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
+        String help = zoom == GRID && allPhotos != null ? "Fn: select    Centre: view    Play: all photos    MENU: send"
+            : zoom == GRID && seemsBurst(current) ? "Fn: select    Centre: view    Play: compare burst    MENU: send"
+            : zoom == GRID ? "Fn: select    Centre: view    MENU: send    Half-press: exit"
+            : zoom == FIT ? "Fn: select    Centre: 100%    Up: checks    Down: grid"
             : "Fn: select    Centre: whole photo    Arrows: move    Wheel: next";
         text(canvas, note != null ? note : help,
             width / 2f, height - 11 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
@@ -327,6 +486,8 @@ class PickerView extends View {
             else draw(canvas, picture, new RectF(cell.left, cell.top, cell.right, cell.bottom - 20 * unit));
             text(canvas, path.substring(path.indexOf('/') + 1), cell.centerX(), cell.bottom - 5 * unit, 15 * unit, Color.WHITE, Paint.Align.CENTER);
             if (picked.containsKey(path)) tick(canvas, cell.right - 28 * unit, cell.top + 4 * unit, 24 * unit);
+            if (allPhotos != null) drawScore(canvas, path, "", cell.left + 4 * unit, cell.top + 4 * unit, 52 * unit, unit);
+            else if (seemsBurst(i)) badge(canvas, "burst", cell.left + 4 * unit, cell.top + 4 * unit, 46 * unit, unit, Color.WHITE);
             if (i == current) outline(canvas, cell, Color.WHITE, 4 * unit);
         }
     }
@@ -354,7 +515,31 @@ class PickerView extends View {
             } else if (large != null && large.bitmap != null) drawFocus(canvas, area, unit);
         }
         text(canvas, name, area.centerX(), area.top - 11 * unit, 18 * unit, Color.LTGRAY, Paint.Align.CENTER);
+        if (allPhotos != null) drawScore(canvas, path, "Sharpness ", area.left + 10 * unit, area.top + 10 * unit, 140 * unit, unit);
         if (picked.containsKey(path)) tick(canvas, area.right - 58 * unit, area.top + 10 * unit, 48 * unit);
+    }
+
+    /** How sharp a frame is compared to the burst's best. */
+    private void drawScore(Canvas canvas, String path, String label, float x, float y, float width, float unit) {
+        Integer score = scores.get(path);
+        if (score != null) badge(canvas, label + score + "%", x, y, width, unit, score == 100 ? ORANGE : Color.WHITE);
+    }
+
+    private void drawProgress(Canvas canvas, RectF area, float unit) {
+        float left = area.centerX() - 150 * unit, right = area.centerX() + 150 * unit;
+        float top = area.centerY() - 34 * unit, bottom = area.centerY() + 34 * unit;
+        fill(canvas, new RectF(left, top, right, bottom), 0xE0000000);
+        outline(canvas, new RectF(left, top, right, bottom), Color.WHITE, unit);
+        text(canvas, progress, area.centerX(), top + 28 * unit, 20 * unit, Color.WHITE, Paint.Align.CENTER);
+        left += 16 * unit;
+        right -= 16 * unit;
+        fill(canvas, new RectF(left, bottom - 24 * unit, right, bottom - 14 * unit), 0xFF444444);
+        fill(canvas, new RectF(left, bottom - 24 * unit, left + (right - left) * progressDone, bottom - 14 * unit), ORANGE);
+    }
+
+    private void badge(Canvas canvas, String text, float x, float y, float width, float unit, int color) {
+        fill(canvas, new RectF(x, y, x + width, y + 21 * unit), 0xB0000000);
+        text(canvas, text, x + width / 2, y + 16 * unit, 16 * unit, color, Paint.Align.CENTER);
     }
 
     /** Returns a message to show, or null. */

@@ -1,9 +1,10 @@
 # RAW Exporter: handoff (2026-12-23)
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
-camera's own Wi-Fi, for editing in Lightroom. Current version: **1.9** (`build/RawExporter.apk`).
-`README.md` covers installing and using it. Released as
-[v1.9](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.9); nothing is waiting to be built.
+camera's own Wi-Fi, for editing in Lightroom. Current version: **1.11** (`build/RawExporter.apk`). 1.10 added the burst comparison; 1.11 makes it quicker,
+with a progress box and more telling percentages.
+`README.md` covers installing and using it. Latest release:
+[v1.9](https://github.com/ScaleDIN/sony-raw-exporter/releases/tag/v1.9). 1.10 and 1.11 are not committed or released.
 
 ## Status
 
@@ -17,6 +18,7 @@ Devices: RX100 V, RX1R II, iPhone.
 | RX1R II | **Never installed.** Zoom decoding tested on a PC with one sample RAW |
 | Histogram and sharpness overlay | Work on the RX100 V; sharpness takes 1.4 s there on 4 cores (1.6) |
 | Half-press returns to shooting | Works on the RX100 V, in a second or two. It sends 517 to the app; the `pullingback_key` list Sony's playback registers is set too |
+| Burst comparison | Works on the RX100 V (1.11): finding the burst is quick, comparing takes slightly under a second per frame by feel. On a PC, a real 12-shot burst (1/30 s) gave the same winner as an independent check on aligned JPGs, and 16 of 16 simulated bursts were right. Equally sharp frames can differ by up to 20 points by chance. Unconfirmed: leaving out brackets by the `ReleaseMode` tag (it is 2 in a burst; `0xB04A` numbers the frames from 1) |
 | Focus point | Right on the RX100 V, portrait included. The Flexible Spot size (S/M/L) was searched for in all of Sony's private data on five RX100 V test shots and not found; tag `0x2037` is absent. Deciphered `0x9402` byte `0x8c` was 1 for three of the Flexible Spot shots, 4 for the last one (probably Expanded) and 0 for Wide |
 | Uncompressed RAW | Decoding tested on a PC with a converted file, not one from a camera; phone page **untested** |
 | Android 2.3 cameras (`LegacyHotspot`) | **Untested**, neither camera should need it |
@@ -31,7 +33,8 @@ Devices: RX100 V, RX1R II, iPhone.
 3. Fix the page's **Setup** text (`assets/index.html`, `#help`). It misses two things the user tripped on:
    the **Receive** box must be set to **Text** (turn on Share Sheet first to unlock it), and it must be
    **Save to Photo Album**, not **Save File**. The release notes cover this until then.
-4. Ship 3 with any fixes from 1 and 2 as version 1.10 (`versionCode` 11).
+4. Get results for the burst comparison from the RX1R II.
+5. Ship 3 with any fixes from 1, 2 and 4 as version 1.12 (`versionCode` 13).
 
 Ideas discussed, not requested: hide already downloaded photos, copy to a PC or NAS over home Wi-Fi.
 
@@ -40,13 +43,15 @@ Ideas discussed, not requested: hide already downloaded photos, copy to a PC or 
 - Fn selects; centre opens a photo and toggles 100%; Up cycles the overlays; Down goes to the grid.
 - A half-press returns to shooting from every screen, even during a transfer: shooting comes first.
 - Zooming in goes to the camera's focus point, else (sharpness view) the sharpest spot, else the middle.
+- Play in the grid compares a burst; elsewhere it goes to the grid.
 - The sharpness check has no overall score, as it can't compare different scenes fairly.
 - The user's own RAWs are private: never commit or upload them.
 
 ## Code map
 
 - `src/com/rawexporter/core/`: plain Java, runs on a PC. `PhotoServer` (read-only HTTP), `Catalog` (card
-  contents), `PhotoInfo` (ARW/JPG structure), `RawImage` (sensor decoding), `RawAnalysis` (histogram, sharpness), `QrCode`.
+  contents), `PhotoInfo` (ARW/JPG structure, through `HeaderReader`), `RawImage` (sensor decoding), `RawAnalysis` (histogram, sharpness), `Burst`
+  (finding and ranking bursts), `QrCode`.
 - `src/com/rawexporter/`: Android. `MainActivity` (buttons, lifecycle), `PickerView`, `Zoomer`, `ShareView`,
   `Hotspot` with `P2pHotspot` (Android 4.1) and `LegacyHotspot` (2.3).
 - `assets/index.html`: the phone page. It has its own RAW decoder in JavaScript, so decoding changes belong
@@ -93,6 +98,11 @@ Camera screens: `test/screens` has a small imitation of Android's drawing classe
 and copies of the first as 00003, 00004 and 00005 with the byte at offset 78 set to 6, 8 and 3 (rotation).
 The ones used are the public-domain compressed samples for those models on https://raw.pixls.us.
 `Overlays <card> <output folder> <count>` renders the histogram and sharpness views the same way and times them.
+`Bursts <card> <output folder>` checks the burst view; the card's newest folder must hold just one burst.
+The burst score was chosen among about ten on 28 made-up bursts, then checked on 28 others. Adding up contrast, or
+judging only the focus area, did clearly worse: a few strong edges moving between the sampled rows decided it.
+Simulated shifts must not wrap the picture around: the seam (used in those first tests) distorts the scores.
+Bursts read 4 rows per cell (`measureQuick`) where the sharpness view reads 8; the ranking is as good.
 The sharpness limits were tuned on those two samples only, and checked against copies blurred by 1 to 4 pixels.
 Button handling in `MainActivity` has no automated test.
 

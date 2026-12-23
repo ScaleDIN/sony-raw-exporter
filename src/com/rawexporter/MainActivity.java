@@ -66,6 +66,12 @@ public class MainActivity extends Activity implements Hotspot.Listener {
         share.showStep(step);
         Catalog catalog = new Catalog(new File(Environment.getExternalStorageDirectory(), "DCIM"));
         picker = new PickerView(this, catalog, picked);
+        picker.onPicked = new Runnable() {
+            @Override
+            public void run() {
+                sendPicks();
+            }
+        };
         showScreen(false);
         try {
             server = new PhotoServer(catalog, readAsset("index.html"));
@@ -90,6 +96,10 @@ public class MainActivity extends Activity implements Hotspot.Listener {
         setAutoPowerOff(true);
         setFullColour(false);
         super.onPause();
+    }
+
+    private void sendPicks() {
+        if (server != null) server.setPicked(new ArrayList<String>(picked.keySet()));
     }
 
     private void showScreen(boolean sharing) {
@@ -204,12 +214,13 @@ public class MainActivity extends Activity implements Hotspot.Listener {
             case KEY_FN:
                 if (event.getRepeatCount() > 0) return true;
                 picker.toggle();
-                if (server != null) server.setPicked(new ArrayList<String>(picked.keySet()));
+                sendPicks();
                 return true;
             case KEY_PLAY:
                 if (event.getRepeatCount() > 0) return true;
-                if (picker.isGrid()) picker.open();
-                else picker.showGrid();
+                if (!picker.isGrid()) picker.showGrid();
+                else if (picker.isBurst()) picker.leaveBurst();
+                else picker.openBurst(true);
                 return true;
             default:
                 noteUnknown(keyCode, event);

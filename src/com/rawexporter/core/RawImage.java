@@ -146,17 +146,17 @@ public class RawImage implements Closeable {
     }
 
     /**
-     * The green values of whole rows from an even row on, 16 per 32 sensor pixels. In even rows green
+     * The green values of whole rows, every step rows from an even row on, 16 per 32 sensor pixels. In even rows green
      * pixel i is at x = 2i + 1, in odd rows at 2i. Much quicker than readArea, as red and blue stay packed.
      */
-    void readGreen(int top, int groups, int height, int[] out) throws IOException {
+    void readGreen(int top, int step, int groups, int height, int[] out) throws IOException {
         int bytes = groups * (raw.packed ? 32 : 64);
         if (line.length < bytes) line = new byte[bytes];
         byte[] data = line;
         for (int y = 0; y < height; y++) {
-            in.seek(raw.offset + (top + y) * raw.rowBytes);
+            in.seek(raw.offset + (top + y * step) * raw.rowBytes);
             in.readFully(data, 0, bytes);
-            int o = y * groups * 16, odd = y & 1;
+            int o = y * groups * 16, odd = y * step & 1;
             if (raw.packed) {
                 for (int at = odd == 0 ? 16 : 0; at < bytes; at += 32, o += 16) unpack(data, at, out, o, 1);
             } else {

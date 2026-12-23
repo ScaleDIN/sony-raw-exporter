@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Exposure and focus checks on a RAW's sensor data. Both sample the picture, so they stay quick. */
 public class RawAnalysis {
     private static final int BLACK = 512, CLIPPED = 16200, WHITE = 16383;
+    static final int BINS = 29; // half stops of brightness
 
     /** How many pixels have each brightness (256 steps, gamma-corrected), for red, green and blue. */
     public static class Histogram {
@@ -33,6 +34,20 @@ public class RawAnalysis {
             }
             return false;
         }
+    }
+
+    /** What Burst needs to compare a shot with others. */
+    static class Detail {
+        /** Total variance over small steps, and brightness, of each cell. */
+        float[] change, level;
+        /** Variance that noise alone gives at each brightness (see bin); 0 where unknown. */
+        float[] noise;
+    }
+
+    /** Raw measurements of each cell; see measure. */
+    private static class Cells {
+        int cell, columns, rows;
+        float[] fine, small, large, level;
     }
 
     public static Histogram histogram(File file, PhotoInfo.Raw raw) throws IOException {
@@ -69,12 +84,57 @@ public class RawAnalysis {
      * the same; across a blurred edge the steps share it, giving a third. Noise adds a known amount to
      * each, so it can be taken off. Reads 8 rows per row of cells. Returns null if cancelled.
      */
-    public static Sharpness sharpness(final File file, final PhotoInfo.Raw raw, final AtomicBoolean cancelled) throws IOException {
+    public static Sharpness sharpness(File file, PhotoInfo.Raw raw, AtomicBoolean cancelled) throws IOException {
+        Cells measured = scan(file, raw, false, cancelled);
+        if (measured == null) return null;
         Sharpness result = new Sharpness();
+        int cell = result.cell = measured.cell, columns = result.columns = measured.columns, rows = result.rows = measured.rows;
+        int cells = columns * rows;
+        float[] fine = measured.fine, small = measured.small, large = measured.large;
+
+        float[] noise = noise(fine, measured.level);
+        float[] score = new float[cells];
+        for (int i = 0; i < cells; i++) {
+            float n = Math.min(fine[i], 1.5f * noise[i]);
+            float whole = large[i] - 2 * n, steps = small[i] - 6 * n;
+            if (whole > 6 * n && whole > 0) score[i] = Math.max(0, Math.min(1, (steps / whole - 0.42f) / 0.4f));
+        }
+        // A lone cell is more likely chance than focus.
+        float[] kept = result.values = new float[cells];
+        for (int i = 0; i < cells; i++)
+            if (score[i] > 0 && around(score, columns, rows, i, 1, true) >= 2) kept[i] = score[i];
+        float most = 2; // less than this in 5x5 cells isn't worth pointing out
+        for (int i = 0; i < cells; i++) {
+            if (kept[i] == 0) continue;
+            float sum = around(kept, columns, rows, i, 2, false) + 2 * kept[i]; // prefer a cell that is sharp itself
+            if (sum <= most) continue;
+            most = sum;
+            result.bestX = i % columns * cell + cell / 2;
+            result.bestY = i / columns * cell + cell / 2;
+        }
+        return result;
+    }
+
+    /** Returns null if cancelled. */
+    static Detail detail(File file, PhotoInfo.Raw raw, AtomicBoolean cancelled) throws IOException {
+        Cells cells = scan(file, raw, true, cancelled);
+        if (cells == null) return null;
+        Detail result = new Detail();
+        result.change = cells.small;
+        result.level = cells.level;
+        result.noise = noiseCurve(cells.fine, cells.level);
+        for (int b = 0; b < BINS; b++) result.noise[b] *= 6; // as change adds up three steps of two pixels each
+        return result;
+    }
+
+    /** Measures every cell, either fully or in half the time without large. Returns null if cancelled. */
+    private static Cells scan(final File file, final PhotoInfo.Raw raw, final boolean quick, final AtomicBoolean cancelled) throws IOException {
+        Cells result = new Cells();
         final int cell = result.cell = raw.height > 4500 ? 64 : 48;
         final int columns = result.columns = raw.width / cell, rows = result.rows = raw.height / cell;
         int cells = columns * rows;
-        final float[] fine = new float[cells], small = new float[cells], large = new float[cells], level = new float[cells];
+        final float[] fine = result.fine = new float[cells], small = result.small = new float[cells];
+        final float[] large = result.large = new float[cells], level = result.level = new float[cells];
         final AtomicInteger nextRow = new AtomicInteger();
         final AtomicReference<IOException> failure = new AtomicReference<IOException>();
         Runnable work = new Runnable() {
@@ -87,9 +147,13 @@ public class RawAnalysis {
                     try {
                         int row;
                         while (!cancelled.get() && (row = nextRow.getAndIncrement()) < rows) {
-                            image.readGreen(row * cell + (cell / 2 - 4 & ~1), groups, 8, v);
-                            for (int column = 0; column < columns; column++)
-                                measure(v, stride, column * cell / 2, cell / 2, row * columns + column, fine, small, large, level);
+                            int top = row * cell + (cell / 2 - 4 & ~1);
+                            image.readGreen(top, quick ? 2 : 1, groups, quick ? 4 : 8, v);
+                            for (int column = 0; column < columns; column++) {
+                                int left = column * cell / 2, i = row * columns + column;
+                                if (quick) measureQuick(v, stride, left, cell / 2, i, fine, small, level);
+                                else measure(v, stride, left, cell / 2, i, fine, small, large, level);
+                            }
                         }
                     } finally {
                         image.close();
@@ -114,29 +178,7 @@ public class RawAnalysis {
             }
         }
         if (failure.get() != null) throw failure.get();
-        if (cancelled.get()) return null;
-
-        float[] noise = noise(fine, level);
-        float[] score = new float[cells];
-        for (int i = 0; i < cells; i++) {
-            float n = Math.min(fine[i], 1.5f * noise[i]);
-            float whole = large[i] - 2 * n, steps = small[i] - 6 * n;
-            if (whole > 6 * n && whole > 0) score[i] = Math.max(0, Math.min(1, (steps / whole - 0.42f) / 0.4f));
-        }
-        // A lone cell is more likely chance than focus.
-        float[] kept = result.values = new float[cells];
-        for (int i = 0; i < cells; i++)
-            if (score[i] > 0 && around(score, columns, rows, i, 1, true) >= 2) kept[i] = score[i];
-        float most = 2; // less than this in 5x5 cells isn't worth pointing out
-        for (int i = 0; i < cells; i++) {
-            if (kept[i] == 0) continue;
-            float sum = around(kept, columns, rows, i, 2, false) + 2 * kept[i]; // prefer a cell that is sharp itself
-            if (sum <= most) continue;
-            most = sum;
-            result.bestX = i % columns * cell + cell / 2;
-            result.bestY = i / columns * cell + cell / 2;
-        }
-        return result;
+        return cancelled.get() ? null : result;
     }
 
     /** Adds up the cells within a distance of cell i, without i itself; or counts those above 0.25. */
@@ -199,35 +241,75 @@ public class RawAnalysis {
         large[i] = largeH / countH / 2 + largeV / countV / 2;
     }
 
+    /** Like measure, from every other row: 4 in all, where green pixels are right below each other. */
+    private static void measureQuick(int[] v, int stride, int left, int width, int i, float[] fine, float[] small, float[] level) {
+        float fineSum = 0, smallH = 0, smallV = 0;
+        int levelSum = 0;
+        for (int y = 1; y < 3; y++) {
+            for (int at = y * stride + left + 1, end = at + width - 2; at < end; at++) {
+                int own = v[at];
+                fineSum += square(4 * own - v[at - 1] - v[at + 1] - v[at - stride] - v[at + stride]);
+                levelSum += own;
+            }
+        }
+        for (int y = 0; y < 4; y++) {
+            int at = y * stride + left, end = at + width;
+            int before = v[at];
+            while (++at < end) {
+                int own = v[at];
+                smallH += square(own - before);
+                before = own;
+            }
+        }
+        for (int at = left, end = left + width; at < end; at++) {
+            int a = v[at + stride], b = v[at + 2 * stride];
+            smallV += square(a - v[at]) + square(b - a) + square(v[at + 3 * stride] - b);
+        }
+        int count = 2 * (width - 2);
+        fine[i] = fineSum / count / 20;
+        level[i] = (float) levelSum / count - BLACK;
+        small[i] = 3 * smallH / (4 * (width - 1)) / 2 + smallV / width / 2; // three steps, as in measure
+    }
+
     private static float square(float value) {
         return value * value;
     }
 
-    /** Typical noise at each cell's brightness: the lower quartile among cells within half a stop. */
-    private static float[] noise(float[] fine, float[] level) {
-        int bins = 29;
-        int[] bin = new int[fine.length], size = new int[bins];
-        for (int i = 0; i < fine.length; i++) {
-            bin[i] = Math.max(0, Math.min(bins - 1, (int) (2 * Math.log(Math.max(1, level[i])) / Math.log(2))));
-            size[bin[i]]++;
-        }
-        float[] typical = new float[bins];
-        for (int b = 0; b < bins; b++) {
+    static int bin(float level) {
+        return Math.max(0, Math.min(BINS - 1, (int) (2 * Math.log(Math.max(1, level)) / Math.log(2))));
+    }
+
+    /** Typical noise for each brightness: the lower quartile among its cells, or 0 if it has too few. */
+    private static float[] noiseCurve(float[] fine, float[] level) {
+        int[] bin = new int[fine.length], size = new int[BINS];
+        for (int i = 0; i < fine.length; i++) size[bin[i] = bin(level[i])]++;
+        float[] typical = new float[BINS];
+        for (int b = 0; b < BINS; b++) {
             if (size[b] < 20) continue;
             float[] values = new float[size[b]];
             for (int i = 0, n = 0; i < fine.length; i++) if (bin[i] == b) values[n++] = fine[i];
             Arrays.sort(values);
             typical[b] = values[values.length / 4];
         }
-        float[] result = new float[fine.length];
-        for (int i = 0; i < fine.length; i++) {
-            float value = typical[bin[i]];
-            for (int away = 1; value == 0 && away < bins; away++) { // too few cells: nearest brightness that has some
-                if (bin[i] + away < bins) value = typical[bin[i] + away];
-                if (value == 0 && bin[i] - away >= 0) value = typical[bin[i] - away];
+        return typical;
+    }
+
+    /** Gives brightnesses without a value that of the nearest one that has some. */
+    static float[] fillGaps(float[] curve) {
+        float[] result = curve.clone();
+        for (int b = 0; b < BINS; b++) {
+            for (int away = 1; result[b] == 0 && away < BINS; away++) {
+                if (b + away < BINS) result[b] = curve[b + away];
+                if (result[b] == 0 && b - away >= 0) result[b] = curve[b - away];
             }
-            result[i] = value;
         }
+        return result;
+    }
+
+    /** Typical noise at each cell's brightness. */
+    private static float[] noise(float[] fine, float[] level) {
+        float[] typical = fillGaps(noiseCurve(fine, level)), result = new float[fine.length];
+        for (int i = 0; i < fine.length; i++) result[i] = typical[bin(level[i])];
         return result;
     }
 }

@@ -5,7 +5,8 @@ including original `.ARW` files, to any phone browser. It is read-only: it canno
 photos. Aimed at the RX100 V (DSC-RX100M5) and RX1R II (DSC-RX1RM2).
 
 **Status:** works on an RX100 V with an iPhone, including saving to Photos. Not yet tried on an RX1R II.
-The sharpness check was tuned on two sample photos only. See HANDOFF.md for details.
+The sharpness check was tuned on two sample photos only, and the burst comparison
+checked with one real burst and simulated ones. See HANDOFF.md for details.
 
 ## Install
 
@@ -27,6 +28,13 @@ Installing unofficial apps is at your own risk. Back up the card and charge the 
    - **Histogram** of red, green and blue, with the percentage of each that is clipped beyond recovery.
    - **Sharpness**: sharp areas in orange, the sharpest spot framed in white. It can miss fine low-contrast detail or, now and then, mark a stray spot. A
      smooth surface at the focus point has no detail to judge, so it won't count as sharp.
+
+   Shots taken at most a second apart are marked **burst** in the grid. On one of them, press Play (or Up three
+   times in the whole-photo view) to compare the burst: the sharpest comes first and is selected, unless you
+   had already selected one of them. The percentages only compare shots within that burst, and small differences
+   (under about 20) mean little. They judge the whole
+   picture, which suits camera shake; if your subject moved, check it at 100%, where the wheel shows the same
+   spot in the next frame. Play again, or zooming out, goes back to all photos. Needs RAW files.
 
    Green corners mark the camera's own focus point, here and in the phone page's preview.
    Zooming in from the whole photo goes to the focus point. If the camera didn't record one, it goes to the
