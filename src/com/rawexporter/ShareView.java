@@ -61,7 +61,7 @@ class ShareView extends View {
                 text(canvas, url, middle, 410 * unit, 24 * unit, Color.WHITE);
             }
         }
-        text(canvas, (message != null ? "" : step == 0 ? "Right: next step    " : "Left: Wi-Fi code    ") + "MENU: back to photos    Delete: exit",
+        text(canvas, (message != null ? "" : step == 0 ? "Right: next step    " : "Left: Wi-Fi code    ") + "MENU: photos    Half-press: exit",
             middle, getHeight() - 11 * unit, 18 * unit, Color.LTGRAY);
     }
 

@@ -1,7 +1,7 @@
 # RAW Exporter: handoff (2026-12-22)
 
 Sony camera app that lets the user pick RAWs on the camera and save them to an iPhone's Photos over the
-camera's own Wi-Fi, for editing in Lightroom. Current version: **1.8** (`build/RawExporter.apk`);
+camera's own Wi-Fi, for editing in Lightroom. Current version: **1.9** (`build/RawExporter.apk`);
 the latest GitHub release is 1.4.
 `README.md` covers installing and using it.
 
@@ -16,7 +16,7 @@ Devices: RX100 V, RX1R II, iPhone.
 | "Camera to Photos" iPhone shortcut | Works |
 | RX1R II | **Never installed.** Zoom decoding tested on a PC with one sample RAW |
 | Histogram and sharpness overlay | Work on the RX100 V; sharpness takes 1.4 s there on 4 cores (1.6) |
-| Half-press returns to shooting (1.8) | **Not yet run on a camera.** Uses the `pullingback_key` list Sony's playback registers, with `finish()` as fallback |
+| Half-press returns to shooting, from every screen (1.9) | **Not yet run on a camera.** Uses the `pullingback_key` list Sony's playback registers, with `finish()` as fallback. The RX100 V is known to send 517 to the app |
 | Focus point (1.7, shown in all previews since 1.8) | **Not yet run on a camera.** Off-centre and portrait cases tested only with edited sample files |
 | Uncompressed RAW | Decoding tested on a PC with a converted file, not one from a camera; phone page **untested** |
 | Android 2.3 cameras (`LegacyHotspot`) | **Untested**, neither camera should need it |

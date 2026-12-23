@@ -58,6 +58,7 @@ public class MainActivity extends Activity implements Hotspot.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        notifyCameraOs();
         setFullColour(true);
         setAutoPowerOff(false);
         failed = false;
@@ -93,7 +94,6 @@ public class MainActivity extends Activity implements Hotspot.Listener {
 
     private void showScreen(boolean sharing) {
         this.sharing = sharing;
-        notifyCameraOs(!sharing);
         setContentView(sharing ? share : picker);
     }
 
@@ -178,8 +178,7 @@ public class MainActivity extends Activity implements Hotspot.Listener {
         if (code == KEY_MENU || code == KEY_SK1 || code == KEY_DELETE || code == KEY_SK2)
             return true; // handled on release, so the camera menu doesn't see half a press
         if (code == KEY_HALF_PRESS || code == KEY_HALF_PRESS_2 || code == KEY_SHUTTER) {
-            // In case the camera leaves this to the app
-            if (!sharing) finish();
+            finish(); // in case the camera leaves this to the app
             return true;
         }
         if (sharing) {
@@ -260,16 +259,16 @@ public class MainActivity extends Activity implements Hotspot.Listener {
 
     /**
      * Tells the camera which app is in front, and which buttons should take the user back to shooting:
-     * the same ones as in Sony's playback. None while sending, so a bump can't cut off a transfer.
+     * the same ones as in Sony's playback. That holds even during a transfer, which can be repeated;
+     * a missed photo can't.
      */
-    private void notifyCameraOs(boolean backToShooting) {
+    private void notifyCameraOs() {
         Intent intent = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
         intent.putExtra("package_name", getPackageName());
         intent.putExtra("class_name", getClass().getName());
         intent.putExtra("large_category", "CATEGORY_PB");
         intent.putExtra("small_category", "STILL");
-        intent.putExtra("pullingback_key", backToShooting
-            ? new String[] {"KEY_S1_1", "KEY_S1_2", "KEY_S2", "KEY_MOVREC", "KEY_MODE_DIAL"} : new String[0]);
+        intent.putExtra("pullingback_key", new String[] {"KEY_S1_1", "KEY_S1_2", "KEY_S2", "KEY_MOVREC", "KEY_MODE_DIAL"});
         intent.putExtra("resume_key", new String[0]);
         sendBroadcast(intent);
     }
